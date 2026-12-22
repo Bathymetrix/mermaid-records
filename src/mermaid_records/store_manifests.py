@@ -4,22 +4,69 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from . import __version__
-from .format_datetime import format_utc_datetime
-from .format_record_filenames import is_canonical_record_filename, validate_instrument_serial
-from .log_sources import group_log_sources, is_fragment
+from .format_datetime import utc_now
+from .hash_sources import hash_file
+from .write_records import is_canonical_record_filename
+from .parse_instrument_name import validate_instrument_serial
+from .assemble_log_sources import group_log_sources
+from .discover_inputs import source_kind
 
 if TYPE_CHECKING:
-    from .bin2log import Bin2LogConfig
+    from .decode_bin import BinDecodeConfig
+
+
+class RawSourceState(TypedDict):
+    source_file: str
+    source_kind: str
+    size_bytes: int
+    content_hash: str
+
+
+class LogicalLogState(TypedDict):
+    source_file: str | None
+    parts: list[str]
+
+
+class IncompleteLogState(TypedDict):
+    source_file: str
+    parts: list[str]
+    error: str
+    missing_parts: NotRequired[list[str]]
+
+
+class SourceState(TypedDict):
+    """Fields persisted for incremental physical-source comparison."""
+
+    input_root: str
+    instrument_serial: str
+    normalization_version: str
+    raw_sources: list[RawSourceState]
+    decoder_state: dict[str, object] | None
+    logical_log_sources: NotRequired[list[LogicalLogState]]
+    incomplete_log_sources: NotRequired[list[IncompleteLogState]]
+    run_failed: NotRequired[bool]
+
+
+@dataclass(slots=True)
+class InstrumentRun:
+    """Paths and source state for one stateful manifest run."""
+
+    run_id: str
+    started_at: str
+    run_dir: Path
+    instrument_output_dir: Path
+    instrument_serial: str
+    source_state: SourceState
 
 
 NORMALIZATION_MANIFEST_FILENAME = "normalization_manifest.json"
@@ -48,7 +95,7 @@ def write_normalization_manifest(
         "git_commit": git_commit,
         "git_dirty": git_dirty,
         "generation_command": generation_command,
-        "generated_at": _iso_now(),
+        "generated_at": utc_now(),
         "input_root": input_root.as_posix() if input_root is not None else None,
         "checksum_algorithm": "sha256",
         "snapshot_id": f"sha256:{snapshot_hasher.hexdigest()}",
@@ -64,13 +111,13 @@ def begin_instrument_run(
     instrument_output_dir: Path,
     input_root: Path,
     raw_source_paths: list[Path],
-    config: Bin2LogConfig | None,
+    config: BinDecodeConfig | None,
     normalization_version: str,
     instrument_serial: str,
-) -> dict[str, object]:
+) -> InstrumentRun:
     """Create manifest context for one instrument-level stateful run."""
 
-    started_at = _iso_now()
+    started_at = utc_now()
     run_id = _manifest_run_id()
     serial = validate_instrument_serial(instrument_serial)
     manifests_root = instrument_output_dir / "manifests"
@@ -83,20 +130,12 @@ def begin_instrument_run(
         normalization_version=normalization_version,
         instrument_serial=serial,
     )
-    return {
-        "run_id": run_id,
-        "started_at": started_at,
-        "run_dir": run_dir,
-        "manifests_root": manifests_root,
-        "instrument_output_dir": instrument_output_dir,
-        "instrument_serial": serial,
-        "source_state": source_state,
-    }
+    return InstrumentRun(run_id, started_at, run_dir, instrument_output_dir, serial, source_state)
 
 
 def finalize_instrument_run(
     *,
-    context: dict[str, object],
+    context: InstrumentRun,
     preflight_mode: str | None,
     error: BaseException | None,
     input_file_diffs: list[dict[str, object]] | None = None,
@@ -104,24 +143,24 @@ def finalize_instrument_run(
     skipped_log_files: list[dict[str, object]] | None = None,
     malformed_mer_blocks: list[dict[str, object]] | None = None,
     skipped_mer_files: list[dict[str, object]] | None = None,
-    incomplete_log_sources: list[dict[str, object]] | None = None,
+    incomplete_log_sources: list[IncompleteLogState] | None = None,
 ) -> None:
     """Write per-instrument manifests for a completed or failed run."""
 
-    run_dir = Path(context["run_dir"])
-    manifests_root = Path(context["manifests_root"])
-    instrument_output_dir = Path(context["instrument_output_dir"])
-    source_state = context["source_state"]
+    run_dir = context.run_dir
+    manifests_root = context.instrument_output_dir / "manifests"
+    instrument_output_dir = context.instrument_output_dir
+    source_state = context.source_state
     if incomplete_log_sources:
         source_state["incomplete_log_sources"] = incomplete_log_sources
     if error is not None:
         source_state["run_failed"] = True
-    instrument_serial = validate_instrument_serial(str(context["instrument_serial"]))
+    instrument_serial = context.instrument_serial
     run_json = {
-        "run_id": context["run_id"],
+        "run_id": context.run_id,
         "instrument_serial": instrument_serial,
-        "started_at": context["started_at"],
-        "completed_at": _iso_now(),
+        "started_at": context.started_at,
+        "completed_at": utc_now(),
         "input_root": source_state["input_root"],
         "output_root": instrument_output_dir.as_posix(),
         "normalization_version": source_state["normalization_version"],
@@ -148,10 +187,10 @@ def finalize_instrument_run(
         )
 
     latest_json = {
-        "run_id": context["run_id"],
+        "run_id": context.run_id,
         "instrument_serial": instrument_serial,
         "status": run_json["status"],
-        "started_at": context["started_at"],
+        "started_at": context.started_at,
         "completed_at": run_json["completed_at"],
         "run_manifest": (run_dir / "run.json").relative_to(instrument_output_dir).as_posix(),
         "outputs_manifest": (run_dir / "outputs.json").relative_to(instrument_output_dir).as_posix(),
@@ -167,7 +206,7 @@ def finalize_instrument_run(
     _write_json(manifests_root / "latest.json", latest_json)
 
 
-def latest_source_state(instrument_output_dir: Path) -> dict[str, object] | None:
+def latest_source_state(instrument_output_dir: Path) -> SourceState | None:
     """Load the latest persisted source state for one instrument, if present."""
 
     latest_path = instrument_output_dir / "manifests" / "latest.json"
@@ -204,24 +243,24 @@ def output_dir_contains_manifests(output_dir: Path) -> bool:
 def build_source_state(
     *,
     raw_source_paths: list[Path],
-    config: Bin2LogConfig | None,
+    config: BinDecodeConfig | None,
     input_root: Path,
     normalization_version: str,
     instrument_serial: str,
-) -> dict[str, object]:
+) -> SourceState:
     """Build source state for one instrument-level run."""
 
     serial = validate_instrument_serial(instrument_serial)
-    raw_sources = [
+    raw_sources: list[RawSourceState] = [
         {
             "source_file": path.as_posix(),
-            "source_kind": _source_kind(path),
+            "source_kind": source_kind(path),
             "size_bytes": path.stat().st_size,
-            "content_hash": _hash_file(path),
+            "content_hash": hash_file(path),
         }
         for path in sorted(raw_source_paths)
     ]
-    logical_log_sources = [
+    logical_log_sources: list[LogicalLogState] = [
         {
             "source_file": source.terminal.as_posix() if source.terminal is not None else None,
             "parts": [part.as_posix() for part in source.parts],
@@ -276,7 +315,7 @@ def record_pruned_sources(
     state_dir = instrument_output_dir / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     pruned_path = state_dir / "pruned_records.jsonl"
-    removed_at = _iso_now()
+    removed_at = utc_now()
     with pruned_path.open("a", encoding="utf-8") as handle:
         for source in removed_sources:
             record = {
@@ -290,7 +329,7 @@ def record_pruned_sources(
             handle.write("\n")
 
 
-def _decoder_state(config: Bin2LogConfig | None) -> dict[str, object] | None:
+def _decoder_state(config: BinDecodeConfig | None) -> dict[str, object] | None:
     if config is None:
         return None
 
@@ -300,7 +339,7 @@ def _decoder_state(config: Bin2LogConfig | None) -> dict[str, object] | None:
         "decoder_python": str(config.python_executable),
         "decoder_python_version": _python_version(config.python_executable),
         "decoder_script": str(config.decoder_script),
-        "decoder_script_hash": _hash_file(config.decoder_script),
+        "decoder_script_hash": hash_file(config.decoder_script),
         "preflight_mode": config.preflight_mode,
         "database_bundle_hash": _bundle_hash(database_files),
         "database_files": [path.as_posix() for path in database_files],
@@ -329,7 +368,7 @@ def _bundle_hash(paths: list[Path]) -> str | None:
     existing_paths = [path for path in paths if path.exists() and path.is_file()]
     if not existing_paths:
         return None
-    manifest_lines = [f"{path.name}\t{_hash_file(path)}" for path in existing_paths]
+    manifest_lines = [f"{path.name}\t{hash_file(path)}" for path in existing_paths]
     return hashlib.sha256("\n".join(manifest_lines).encode("utf-8")).hexdigest()
 
 
@@ -393,7 +432,7 @@ def _normalized_file_inventory(output_root: Path) -> list[dict[str, object]]:
             {
                 "path": relative_path.as_posix(),
                 "byte_size": path.stat().st_size,
-                "sha256": _hash_file(path),
+                "sha256": hash_file(path),
             }
         )
     return sorted(files, key=lambda item: str(item["path"]))
@@ -409,37 +448,12 @@ def _run_status(instrument_output_dir: Path, error: BaseException | None) -> str
     return "failed"
 
 
-def _source_kind(path: Path) -> str:
-    if is_fragment(path):
-        return "fragment"
-    suffix = path.suffix.upper()
-    if suffix == ".BIN":
-        return "bin"
-    if suffix == ".LOG":
-        return "log"
-    if suffix == ".MER":
-        return "mer"
-    raise ValueError(f"Unsupported raw source kind for manifest: {path}")
-
-
 def _has_bin(paths: list[Path]) -> bool:
     return any(path.suffix.upper() == ".BIN" for path in paths)
 
 
-def _hash_file(path: Path) -> str:
-    hasher = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
-def _iso_now() -> str:
-    return format_utc_datetime(datetime.now(timezone.utc))
-
-
 def _manifest_run_id() -> str:
-    timestamp = format_utc_datetime(datetime.now(timezone.utc))
+    timestamp = utc_now()
     return f"{timestamp}-{secrets.token_hex(3)}"
 
 

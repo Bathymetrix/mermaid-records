@@ -113,6 +113,16 @@ validation covered 210,990 source lines without missing or duplicate line
 assignments, and verified the original physical-part SHA-256 values in every
 normalized row. The live records archive was not regenerated.
 
+### Parser and pipeline refactor verification
+
+The `2.1.0-rc7` refactor was checked against saved output from `2.1.0-rc6`
+using all three fixture instrument families and the manufacturer decoder with
+the cached database. Each execution mode produced 39 canonical JSONL files
+containing 246,617 records from 1,033 authoritative physical source files,
+including 104 decoded BINs. The normalized JSONL content and reported run
+metrics matched after accounting for the package version field. A repeat
+stateful dry run selected noop for both record families of every instrument.
+
 ## Snapshot Digest Algorithm
 
 An independent verifier can reproduce `snapshot_id` exactly:

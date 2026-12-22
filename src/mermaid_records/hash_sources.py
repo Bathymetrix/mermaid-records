@@ -29,8 +29,10 @@ def source_provenance_fields(path: Path) -> dict[str, str]:
 def source_sha256(path: Path) -> str:
     """Return the SHA-256 digest of one authoritative raw source file."""
 
-    hasher = hashlib.sha256()
+    return hash_file(path)
+
+
+def hash_file(path: Path) -> str:
+    """Hash the current bytes of a file without caching mutable state."""
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()

@@ -11,6 +11,7 @@ import pytest
 from mermaid_records import __version__
 import mermaid_records.normalize_log as normalize_log_module
 from mermaid_records.normalize_log import write_log_jsonl_families
+from mermaid_records.assemble_log_sources import PreparedLog
 
 FIXTURES_ROOT = (
     Path(__file__).resolve().parents[1] / "data" / "fixtures" / "467.174-T-0100" / "log"
@@ -239,11 +240,8 @@ def test_write_log_jsonl_families_uses_authoritative_bin_for_direct_and_grouped_
     output_dir = tmp_path / "jsonl"
 
     write_log_jsonl_families(
-        [decoded_log_path],
+        [PreparedLog(decoded_log_path, authoritative_bin_path)],
         output_dir,
-        authoritative_source_files={
-            decoded_log_path: authoritative_bin_path,
-        },
     )
 
     records = [
@@ -1468,7 +1466,7 @@ def _read_jsonl(path: Path) -> list[dict[str, object]]:
 
 
 def _log_schema_doc_hit_examples() -> dict[str, list[str]]:
-    doc_text = (DOCS_ROOT / "log_record_family_schemas.md").read_text(
+    doc_text = (DOCS_ROOT / "log-record-family-schemas.md").read_text(
         encoding="utf-8"
     )
     examples: dict[str, list[str]] = {}

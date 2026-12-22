@@ -17,7 +17,7 @@ from packaging.version import Version
 import pytest
 
 from mermaid_records import __version__
-from mermaid_records.bin2log import Bin2LogConfig
+from mermaid_records.decode_bin import BinDecodeConfig
 from mermaid_records.normalize_pipeline import run_normalization_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -172,7 +172,7 @@ def test_release_pipeline_does_not_carry_bin_preflight_status_into_non_bin_rerun
     run_normalization_pipeline(
         input_root,
         output_dir=output_root,
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder,
         ),

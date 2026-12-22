@@ -8,9 +8,9 @@ import os
 from pathlib import Path
 
 from mermaid_records import __version__
-import mermaid_records.manifest as manifest_module
+import mermaid_records.store_manifests as manifest_module
 from mermaid_records.cli import main
-from mermaid_records.manifest import (
+from mermaid_records.store_manifests import (
     NORMALIZATION_MANIFEST_FILENAME,
     write_normalization_manifest,
 )

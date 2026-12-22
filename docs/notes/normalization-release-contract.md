@@ -204,7 +204,7 @@ Notes:
 
 - `normalization_manifest.json` is written atomically after a successful
   non-dry-run pipeline and content-addresses all normalized JSONL files under
-  the output root. See `docs/normalization_manifest.md` for its schema and
+  the output root. See `docs/normalization-manifest.md` for its schema and
   exact digest recipe.
 - JSONL field ordering is frozen semantically: provenance/identity, then time, then family metadata, then payload/accounting, then raw fallback fields.
 - Per-instrument `manifests/` and `state/` directories are stateful-mode

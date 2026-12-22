@@ -5,7 +5,7 @@ normalization/no-normalization decision. Counts are from the original
 2026-06-16 unclassified-output review and should be treated as approximate
 historical scale indicators, not current post-routing counts.
 
-The current LOG family source of truth is `docs/log_record_family_schemas.md`
+The current LOG family source of truth is `docs/log-record-family-schemas.md`
 and `src/mermaid_records/normalize_log.py`.
 
 ## Recently Resolved

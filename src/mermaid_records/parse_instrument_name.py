@@ -65,3 +65,49 @@ def instrument_name_from_vit_path(path: Path) -> InstrumentName | None:
     """Parse an instrument name from one .vit path when possible."""
 
     return maybe_parse_instrument_name(path.stem)
+
+
+def validate_instrument_serial(instrument_serial: str) -> str:
+    """Return a normalized non-empty serial suitable for JSONL filenames."""
+
+    value = instrument_serial.strip()
+    if not value:
+        raise ValueError("instrument_serial must be non-empty")
+    if "/" in value or "\\" in value:
+        raise ValueError(f"instrument_serial must not contain path separators: {instrument_serial!r}")
+    return value
+
+
+def fallback_instrument_id(path: Path) -> str:
+    """Use a recognizable serial when possible, otherwise the raw filename prefix."""
+    for candidate in (path.parent.name, path.stem):
+        parsed = maybe_parse_instrument_name(candidate)
+        if parsed is not None:
+            return parsed.instrument_id
+    return path.stem.split("_", maxsplit=1)[0]
+
+
+def resolve_output_instrument_serial(
+    paths: list[Path],
+    *,
+    instrument_serial: str | None,
+    source_kind: str,
+) -> str:
+    """Validate an explicit output serial or derive it from the first source."""
+    if instrument_serial is not None:
+        return validate_instrument_serial(instrument_serial)
+    if not paths:
+        raise ValueError(f"instrument_serial is required when no {source_kind} paths are supplied")
+    return validate_instrument_serial(fallback_instrument_serial(paths[0]))
+
+
+def fallback_instrument_serial(path: Path) -> str:
+    """Resolve a serial from parent directories or the raw filename prefix."""
+    for ancestor in path.parents:
+        parsed = maybe_parse_instrument_name(ancestor.name)
+        if parsed is not None:
+            return parsed.serial
+    parsed = maybe_parse_instrument_name(path.stem)
+    if parsed is not None:
+        return parsed.serial
+    return path.stem.split("_", maxsplit=1)[0]

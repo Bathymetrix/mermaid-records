@@ -18,8 +18,8 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from mermaid_records.bin2log import (
-    Bin2LogConfig,
+from mermaid_records.decode_bin import (
+    BinDecodeConfig,
     decode_workspace_logs,
     prepare_decode_workspace,
 )
@@ -88,7 +88,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=args.decoder_python,
         decoder_script=args.decoder_script,
         preflight_mode=args.preflight_mode,
@@ -106,7 +106,7 @@ def main() -> int:
 def materialize_family(
     family_root: Path,
     *,
-    config: Bin2LogConfig,
+    config: BinDecodeConfig,
     limit: int | None,
     write_missing: bool,
 ) -> list[LogMaterializationReport]:

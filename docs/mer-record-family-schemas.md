@@ -6,7 +6,8 @@ This is a developer-facing reference for MER-derived JSONL families emitted by
 serial before `.jsonl`, for example
 `mer_event_records.467.174-T-0100.jsonl`.
 
-The source of truth is `src/mermaid_records/normalize_mer.py`. Update this
+The source of truth is `src/mermaid_records/parse_mer.py` for structural
+parsing and `src/mermaid_records/normalize_mer.py` for emitted fields. Update this
 document whenever MER family filenames, emitted fields, tag routing, event
 block handling, or payload preservation behavior changes.
 
@@ -45,6 +46,12 @@ Every preserved environment tag produces one
 one `mer_parameter_records.jsonl` row. Every parsed `<EVENT>` block produces
 one `mer_event_records.jsonl` row. Event blocks may omit `<FORMAT>` when they
 contain valid `<INFO>` and `<DATA>` elements.
+
+Both execution modes use the same event scanner. Valid declared payload
+lengths determine the DATA boundary, including when the payload contains
+literal `<EVENT>` or closing-tag bytes. Missing INFO is a malformed event.
+Stateful runs quarantine the event and continue, while stateless runs raise an
+error.
 
 Environment and parameter tag classification is stage-specific. Known tags
 have the following `*_kind` values; any unregistered tag is retained with
@@ -199,7 +206,10 @@ Field table: shared MER fields plus:
 
 Known gaps / edge cases: `<DATA>` framing bytes (`\n\r` immediately after the
 opening tag and `\n\r\t` immediately before the closing tag) are excluded;
-only payload bytes are encoded. Payload bytes are not interpreted as samples.
+bytes within a valid declared payload length are preserved even if they look
+like trailing framing. Payload bytes are encoded without sample interpretation.
 Missing `<FORMAT>` is valid, resulting in null FORMAT fields and null expected
-payload-length fields. A payload-size mismatch is reported in the row but does
-not alter the payload.
+payload-length fields. When the declared length is unavailable or mismatched,
+the next EVENT opening bounds the delimiter-based recovery scan. Ambiguous
+or incomplete framing requires quarantine or an error. An unambiguous
+payload-size mismatch is reported in the row with the recovered payload bytes.

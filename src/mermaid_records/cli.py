@@ -17,12 +17,11 @@ import sys
 import time
 
 from . import __version__
-from .bin2log import Bin2LogConfig
-from .discovery import iter_bin_files
+from .decode_bin import BinDecodeConfig
+from .discover_inputs import instrument_has_bin_inputs, iter_bin_files
 from .normalize_pipeline import (
     DryRunSummary,
     NormalizationPipelineSummary,
-    instrument_has_bin_inputs,
     run_normalization_pipeline,
 )
 from .parse_instrument_name import parse_instrument_name
@@ -194,7 +193,7 @@ def _handle_normalize(args: argparse.Namespace) -> int:
                 "explicitly or via MERMAID_RECORDS_DECODER_PYTHON and "
                 "MERMAID_RECORDS_DECODER_SCRIPT."
             )
-        config = Bin2LogConfig(
+        config = BinDecodeConfig(
             python_executable=decoder_python,
             decoder_script=decoder_script,
             preflight_mode=args.preflight_mode,

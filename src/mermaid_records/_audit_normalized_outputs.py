@@ -8,7 +8,6 @@ import argparse
 import base64
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-import hashlib
 import json
 from pathlib import Path
 import random
@@ -16,9 +15,10 @@ import re
 from typing import Any
 
 from .format_datetime import format_source_datetime
-from .format_record_filenames import record_family_name
-from .log_sources import fragments_in_directory
-from .manifest import latest_source_state
+from .write_records import record_family_name
+from .assemble_log_sources import fragments_in_directory
+from .store_manifests import latest_source_state
+from .hash_sources import hash_file
 
 
 BATTERY_PATTERN = re.compile(r"battery\s+(-?\d+)mV,\s*(-?\d+)uA", re.IGNORECASE)
@@ -306,8 +306,7 @@ def audit_log_source_completeness(records_root: Path) -> list[dict[str, Any]]:
                     finding(path.as_posix(), "Previously inventoried numbered fragment is missing")
                 else:
                     try:
-                        with path.open("rb") as handle:
-                            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                        digest = hash_file(path)
                     except OSError as exc:
                         finding(path.as_posix(), f"Cannot read numbered fragment: {exc}")
                     else:

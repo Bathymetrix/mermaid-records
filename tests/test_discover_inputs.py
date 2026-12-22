@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mermaid_records.discovery import (
+from mermaid_records.discover_inputs import (
     iter_bin_files,
     iter_log_files,
     iter_mer_files,

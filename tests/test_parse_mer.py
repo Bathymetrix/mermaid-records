@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mermaid_records.parse_mer import parse_mer_file
+from mermaid_records.parse_mer import parse_mer_file, parse_mer_file_recoverable
 
 PSD_MER_FIXTURE_ROOT = Path("data/fixtures/465.152-R-0001/mer")
 
@@ -64,7 +64,7 @@ def test_parse_mer_file_preserves_delimiter_bytes_inside_length_framed_payload(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "0100_delimiters.MER"
-    payload = b"abc</DATA>def</EVENT>ghi"
+    payload = b"abc</DATA>def</EVENT>ghi<EVENT>jkl\n\r\t"
     path.write_bytes(
         b"<EVENT><INFO DATE=2024-02-07T22:47:22 />"
         + f"<FORMAT BYTES_PER_SAMPLE=1 LENGTH={len(payload)} />".encode()
@@ -76,6 +76,28 @@ def test_parse_mer_file_preserves_delimiter_bytes_inside_length_framed_payload(
     _metadata, blocks = parse_mer_file(path)
 
     assert [block.data_payload for block in blocks] == [payload]
+    errors = []
+    _, recovered = parse_mer_file_recoverable(path, on_malformed_block=lambda *args: errors.append(args))
+    assert [block.data_payload for block in recovered] == [payload]
+    assert not errors
+
+
+def test_missing_info_is_rejected_or_reported_by_shared_parser(tmp_path: Path) -> None:
+    path = tmp_path / "0100_missing_info.MER"
+    path.write_bytes(
+        b"<ENVIRONMENT><BOARD test /></ENVIRONMENT>"
+        b"<EVENT><DATA>missing info</DATA></EVENT>"
+        b"<EVENT><INFO DATE=2024-02-07T22:47:22 /><DATA>valid</DATA></EVENT>"
+    )
+
+    with pytest.raises(ValueError, match="missing INFO tag"):
+        parse_mer_file(path)
+
+    errors = []
+    _, blocks = parse_mer_file_recoverable(path, on_malformed_block=lambda *args: errors.append(args))
+    assert [block.data_payload for block in blocks] == [b"valid"]
+    assert len(errors) == 1
+    assert errors[0][1] == "event_info"
 
 
 def test_parse_mer_file_rejects_ambiguous_formatless_data_delimiters(tmp_path: Path) -> None:

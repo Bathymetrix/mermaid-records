@@ -33,3 +33,8 @@ def format_source_datetime(value: str | None) -> str | None:
     if value is None:
         return None
     return format_utc_datetime(parse_source_datetime(value))
+
+
+def utc_now() -> str:
+    """Return the current time in the canonical UTC timestamp format."""
+    return format_utc_datetime(datetime.now(timezone.utc))

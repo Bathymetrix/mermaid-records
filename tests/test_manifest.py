@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from mermaid_records import __version__
-from mermaid_records.bin2log import Bin2LogConfig
+from mermaid_records.decode_bin import BinDecodeConfig
 import mermaid_records.normalize_log as normalize_log_module
 import mermaid_records.normalize_mer as normalize_mer_module
 from mermaid_records.normalize_pipeline import run_normalization_pipeline
@@ -367,7 +367,7 @@ def test_decoder_state_invalidates_only_bin_dependent_instrument(tmp_path: Path,
     run_normalization_pipeline(
         input_root,
         output_dir=output_root,
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder_a,
         ),
@@ -377,7 +377,7 @@ def test_decoder_state_invalidates_only_bin_dependent_instrument(tmp_path: Path,
     summary = run_normalization_pipeline(
         input_root,
         output_dir=output_root,
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder_b,
         ),
@@ -407,7 +407,7 @@ def test_missing_decoder_fingerprint_conservatively_rewrites_bin_outputs(
     input_root.mkdir()
     (input_root / "0100_first.BIN").write_bytes(b"raw-bin")
     decoder = _write_decoder(tmp_path / "decoder.py", "decoded")
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=decoder,
     )
@@ -465,7 +465,7 @@ def test_same_stem_bin_shadows_native_log_for_state_and_normalization(
     _write_log(input_root / "0100_log_only.LOG", "native log-only source")
 
     decoder = _write_decoder(tmp_path / "decoder.py", "authoritative decoded log")
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=decoder,
         environment_fingerprint="test-decoder-v1",
@@ -525,7 +525,7 @@ def test_same_stem_bin_shadows_native_log_in_stateless_mode(
     summary = run_normalization_pipeline(
         output_dir=output_root,
         input_files=[native_log, bin_path],
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder,
         ),
@@ -558,7 +558,7 @@ def test_decoder_state_tolerates_database_file_removed_after_listing(
     decoder = _write_decoder(tmp_path / "decoder.py", "decoded")
     output_root = tmp_path / "output"
 
-    import mermaid_records.manifest as manifest_module
+    import mermaid_records.store_manifests as manifest_module
 
     original_database_files = manifest_module._database_files
 
@@ -573,7 +573,7 @@ def test_decoder_state_tolerates_database_file_removed_after_listing(
     summary = run_normalization_pipeline(
         input_root,
         output_dir=output_root,
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder,
         ),
@@ -598,7 +598,7 @@ def test_stateful_non_bin_rerun_does_not_inherit_stale_preflight_status(tmp_path
     run_normalization_pipeline(
         input_root,
         output_dir=output_root,
-        config=Bin2LogConfig(
+        config=BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=decoder,
         ),
@@ -828,7 +828,7 @@ def decrypt_all(path):
         run_normalization_pipeline(
             input_root,
             output_dir=tmp_path / "output",
-            config=Bin2LogConfig(
+            config=BinDecodeConfig(
                 python_executable=Path(sys.executable),
                 decoder_script=decoder,
             ),
@@ -889,7 +889,7 @@ def test_stateful_records_skipped_log_files(tmp_path: Path, monkeypatch: pytest.
         raise OSError("simulated unreadable log")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(normalize_log_module, "_iter_log_source_units", _raise_unreadable)
+    monkeypatch.setattr(normalize_log_module, "iter_log_source_units", _raise_unreadable)
 
     output_root = tmp_path / "output"
     run_normalization_pipeline(input_root, output_dir=output_root)

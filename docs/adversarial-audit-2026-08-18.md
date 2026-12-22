@@ -24,7 +24,7 @@ The checkboxes are intentionally unchecked. They are a review and remediation
 tracker, not evidence that a finding has been accepted or fixed.
 
 The three P1 findings were remediated after this read-only audit. Concrete
-before/after examples are in [P1 preservation hardening examples](p1_hardening_examples.md).
+before/after examples are in [P1 preservation hardening examples](p1-hardening-examples.md).
 
 ## Priority checklist
 

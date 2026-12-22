@@ -6,9 +6,9 @@ import sys
 
 import pytest
 
-from mermaid_records.bin2log import (
-    Bin2LogConfig,
-    Bin2LogError,
+from mermaid_records.decode_bin import (
+    BinDecodeConfig,
+    BinDecodeError,
     decode_workspace_logs,
     iter_decoded_log_lines,
     prepare_decode_workspace,
@@ -32,7 +32,7 @@ def decrypt_all(path):
     bin_file = tmp_path / "sample.BIN"
     bin_file.write_bytes(b"raw-bin")
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
     )
@@ -53,12 +53,12 @@ raise RuntimeError("decoder boom")
     bin_file = tmp_path / "sample.BIN"
     bin_file.write_bytes(b"raw-bin")
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
     )
 
-    with pytest.raises(Bin2LogError, match="External decoder failed"):
+    with pytest.raises(BinDecodeError, match="External decoder failed"):
         list(iter_decoded_log_lines(bin_file, config=config))
 
 
@@ -74,12 +74,12 @@ def decrypt_all(path):
     bin_file = tmp_path / "sample.BIN"
     bin_file.write_bytes(b"raw-bin")
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
     )
 
-    with pytest.raises(Bin2LogError, match="did not emit any .LOG files"):
+    with pytest.raises(BinDecodeError, match="did not emit any .LOG files"):
         list(iter_decoded_log_lines(bin_file, config=config))
 
 
@@ -91,14 +91,14 @@ def test_prepare_decode_workspace_strict_mode_fails_on_database_update_error(
     workdir = tmp_path / "workspace"
     workdir.mkdir()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
         preflight_mode="strict",
         preflight_status_dir=status_dir,
     )
 
-    with pytest.raises(Bin2LogError, match="External decoder database update failed"):
+    with pytest.raises(BinDecodeError, match="External decoder database update failed"):
         prepare_decode_workspace(workdir, config=config, refresh_database=True)
 
     status = _read_preflight_status(status_dir)
@@ -114,12 +114,12 @@ def test_prepare_decode_workspace_default_mode_is_strict(tmp_path: Path) -> None
     workdir = tmp_path / "workspace"
     workdir.mkdir()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
     )
 
-    with pytest.raises(Bin2LogError, match="External decoder database update failed"):
+    with pytest.raises(BinDecodeError, match="External decoder database update failed"):
         prepare_decode_workspace(workdir, config=config, refresh_database=True)
 
 
@@ -134,7 +134,7 @@ def test_prepare_decode_workspace_cached_mode_warns_and_decode_continues(
     bin_file = workdir / "0000_TEST.BIN"
     bin_file.write_bytes(b"raw-bin")
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
         preflight_mode="cached",
@@ -162,7 +162,7 @@ def test_prepare_decode_workspace_strict_success_writes_status_file(
     workdir = tmp_path / "workspace"
     workdir.mkdir()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
         preflight_status_dir=status_dir,
@@ -186,7 +186,7 @@ def test_prepare_decode_workspace_cached_success_writes_status_file(
     workdir = tmp_path / "workspace"
     workdir.mkdir()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=Path(sys.executable),
         decoder_script=script,
         preflight_mode="cached",
@@ -203,12 +203,12 @@ def test_prepare_decode_workspace_cached_success_writes_status_file(
     assert status["failure_detail"] is None
 
 
-def test_bin2log_config_rejects_unknown_preflight_mode(tmp_path: Path) -> None:
+def test_bin_decode_config_rejects_unknown_preflight_mode(tmp_path: Path) -> None:
     script = tmp_path / "fake_decoder.py"
     script.write_text("def decrypt_all(path):\n    return [path]\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="preflight_mode must be one of"):
-        Bin2LogConfig(
+        BinDecodeConfig(
             python_executable=Path(sys.executable),
             decoder_script=script,
             preflight_mode="auto",  # type: ignore[arg-type]

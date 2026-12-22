@@ -76,8 +76,8 @@ See [docs/cli.md](docs/cli.md) for the full CLI reference.
 
 Developer-facing JSONL family references:
 
-- [LOG record family schemas](docs/log_record_family_schemas.md)
-- [MER record family schemas](docs/mer_record_family_schemas.md)
+- [LOG record family schemas](docs/log-record-family-schemas.md)
+- [MER record family schemas](docs/mer-record-family-schemas.md)
 
 ## Execution modes
 
@@ -129,7 +129,7 @@ Every per-instrument output directory materializes the canonical top-level JSONL
 `normalization_manifest.json` inventories the normalized JSONL corpus with
 per-file byte sizes and SHA-256 checksums and publishes a deterministic
 content-addressed snapshot identifier. See
-[docs/normalization_manifest.md](docs/normalization_manifest.md) for the
+[docs/normalization-manifest.md](docs/normalization-manifest.md) for the
 schema and independent verification recipe.
 
 `instrument_id` is the station/instrument identifier analogous to `kstnm`, for example `P0006`. `instrument_serial` is the full hardware/dataset serial, for example `452.020-P-06`. For stateless explicit-file runs, the pipeline uses the same path/log-derived serial resolution as stateful mode when available and otherwise falls back to the raw file prefix.
@@ -148,13 +148,27 @@ These fixtures are representative test anchors for the implemented behavior. The
 
 `mermaid_records` exposes only conservative package metadata at the package root. Functional helpers are intentionally not re-exported there as a broader stable API promise.
 
+## Source code layout
+
+The normalization flow is explicit and shared by both execution modes.
+
+- `discover_inputs.py` identifies instruments and authoritative source files.
+- `plan_normalization.py` chooses append, rewrite, or noop actions using the
+  saved manifest when applicable.
+- `assemble_log_sources.py` and `decode_bin.py` prepare readable LOG content
+  with original-source provenance.
+- `parse_log.py` and `parse_mer.py` extract source structure. The corresponding
+  `normalize_log.py` and `normalize_mer.py` modules write record families.
+- `normalize_pipeline.py` executes the plan and `store_manifests.py` persists
+  source and output inventories.
+
 ## Documentation map
 
 - [docs/cli.md](docs/cli.md) — CLI flags, execution modes, and safe usage patterns
-- [docs/normalization_manifest.md](docs/normalization_manifest.md) — content-addressed corpus manifest schema and digest recipe
+- [docs/normalization-manifest.md](docs/normalization-manifest.md) — content-addressed corpus manifest schema and digest recipe
 - [docs/limitations.md](docs/limitations.md) — preservation limits, mode-dependent artifacts, and allowed transformations
 - [docs/ethos.md](docs/ethos.md) — scope discipline and design philosophy
-- [docs/notes/normalization_release_contract.md](docs/notes/normalization_release_contract.md) — detailed behavioral reference
+- [docs/notes/normalization-release-contract.md](docs/notes/normalization-release-contract.md) — detailed behavioral reference
 
 Developed and maintained by [Bathymetrix®](https://bathymetrix.com).
 

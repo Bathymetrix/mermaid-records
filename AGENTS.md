@@ -284,7 +284,7 @@ Whenever code changes:
 
 update:
 
-`docs/log_record_family_schemas.md`
+`docs/log-record-family-schemas.md`
 
 Keep `CHANGELOG.md` current for user-visible changes.
 

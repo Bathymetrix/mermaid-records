@@ -29,6 +29,10 @@ The inner closing-tag byte sequences are included in `encoded_payload`; they
 do not end the event. The final `</DATA>` is found at byte offset 24 after the
 DATA payload begins, using the declared FORMAT length.
 
+The same rule applies to literal `<EVENT>` opening bytes and trailing
+frame-like bytes within the declared payload length. Both strict and
+recoverable parsing use the shared length-aware event scanner.
+
 A format-less PSD event has no such boundary. This input is therefore
 quarantined rather than guessing which DATA delimiter is structural:
 

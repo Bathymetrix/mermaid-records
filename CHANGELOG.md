@@ -6,6 +6,12 @@ All notable changes from this point forward should be recorded here.
 
 ### Changed
 
+- Consolidated LOG parsing, MER event framing, family writers, and stateful
+  and stateless normalization planning and execution. Renamed internal
+  modules to describe their responsibilities, including `decode_bin.py`,
+  `discover_inputs.py`, `assemble_log_sources.py`, `hash_sources.py`,
+  `store_manifests.py`, and `write_records.py`. Standardized documentation
+  filenames to lowercase kebab-case.
 - Documented CLI and utility option defaults in their `--help` output.
 - Changed `normalize --force-rewrite` to `normalize -f, --force` for targeted family rewrites.
 - Added top-level `mermaid_records_version` package-version provenance to
@@ -34,6 +40,7 @@ All notable changes from this point forward should be recorded here.
 
 ### Release preparation
 
+- Advanced the package version to `2.1.0-rc7`.
 - Advanced the package version to `2.1.0-rc6`.
 - Advanced the package version to `2.1.0-rc5`.
 - Advanced the package version to `2.1.0-rc4`.
@@ -42,6 +49,10 @@ All notable changes from this point forward should be recorded here.
 
 ### Fixed
 
+- Preserve a valid length-framed MER DATA payload containing a literal
+  `<EVENT>` opening delimiter during recoverable normalization. Strict and
+  recoverable parsing now use the same length-aware event scanner. Strict
+  parsing rejects missing INFO tags and recoverable parsing reports them.
 - Reconstruct manufacturer-numbered LOG and BIN fragments before parsing or
   decoding, preserve ordered physical-file provenance, and include fragment
   changes in incremental normalization and audits.

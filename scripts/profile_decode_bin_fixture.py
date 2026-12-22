@@ -20,7 +20,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from mermaid_records.bin2log import Bin2LogConfig, Bin2LogError, update_decoder_database
+from mermaid_records.decode_bin import BinDecodeConfig, BinDecodeError, update_decoder_database
 
 
 def main() -> int:
@@ -64,7 +64,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config = Bin2LogConfig(
+    config = BinDecodeConfig(
         python_executable=args.decoder_python,
         decoder_script=args.decoder_script,
         preflight_mode=args.preflight_mode,
@@ -82,7 +82,7 @@ def profile_fixture_family(
     *,
     family_root: Path,
     count: int,
-    config: Bin2LogConfig,
+    config: BinDecodeConfig,
 ) -> dict[str, object]:
     """Profile the real batch decode path over a limited BIN fixture subset."""
 
@@ -115,7 +115,7 @@ def profile_fixture_family(
 
     try:
         started = time.perf_counter()
-        tmpdir = tempfile.TemporaryDirectory(prefix="mermaid-bin2log-profile-")
+        tmpdir = tempfile.TemporaryDirectory(prefix="mermaid-decode-bin-profile-")
         workdir = Path(tmpdir.name)
         phase_seconds["workspace_create"] = time.perf_counter() - started
 
@@ -173,7 +173,7 @@ def profile_fixture_family(
 def _run_preprocess_phase(
     workdir: Path,
     *,
-    config: Bin2LogConfig,
+    config: BinDecodeConfig,
     function_names: list[str],
 ) -> None:
     """Invoke one or more real preprocess functions in the existing decoder environment."""
@@ -211,7 +211,7 @@ for function_name in function_names:
         check=False,
     )
     if result.returncode != 0:
-        raise Bin2LogError(_format_subprocess_failure(result.returncode, result.stdout, result.stderr))
+        raise BinDecodeError(_format_subprocess_failure(result.returncode, result.stdout, result.stderr))
 
 
 def _format_subprocess_failure(returncode: int, stdout: str, stderr: str) -> str:

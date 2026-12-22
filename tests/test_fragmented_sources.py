@@ -9,7 +9,7 @@ import pytest
 
 from mermaid_records._audit_normalize_cli import discover_inputs, run_audit
 from mermaid_records._audit_normalized_outputs import audit_log_source_completeness
-from mermaid_records.bin2log import Bin2LogConfig, Bin2LogError, iter_decoded_log_lines
+from mermaid_records.decode_bin import BinDecodeConfig, BinDecodeError, iter_decoded_log_lines
 from mermaid_records.normalize_pipeline import run_normalization_pipeline
 
 
@@ -33,7 +33,7 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _decoder(tmp_path: Path) -> Bin2LogConfig:
+def _decoder(tmp_path: Path) -> BinDecodeConfig:
     script = tmp_path / "decoder.py"
     script.write_text('''from pathlib import Path
 
@@ -49,7 +49,7 @@ def decrypt_all(directory):
         elif data == b"empty-output":
             path.with_suffix(".LOG").touch()
 ''')
-    return Bin2LogConfig(Path(sys.executable), script, environment_fingerprint="test")
+    return BinDecodeConfig(Path(sys.executable), script, environment_fingerprint="test")
 
 
 def test_native_log_assembly_crosses_line_and_group_boundaries(tmp_path: Path) -> None:
@@ -265,7 +265,7 @@ def test_incomplete_and_empty_sources_are_explicit_and_recoverable(tmp_path: Pat
         run_normalization_pipeline(output_dir=tmp_path / "stateless", input_files=[gap])
     with pytest.raises(ValueError, match="no nonempty decoded LOG"):
         run_normalization_pipeline(output_dir=tmp_path / "stateless", input_files=[missing], config=config)
-    with pytest.raises(Bin2LogError, match="contiguous sequence"):
+    with pytest.raises(BinDecodeError, match="contiguous sequence"):
         iter_source = missing.with_suffix(".001")
         iter_source.write_bytes(b"<BDD>")
         list(iter_decoded_log_lines(missing, config=config))

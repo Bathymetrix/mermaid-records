@@ -32,7 +32,17 @@ def fragments_in_directory(directory: Path) -> dict[str, list[Path]]:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedLog:
+    """Readable LOG content and the original raw source used for provenance."""
+
+    read_path: Path
+    raw_path: Path
+    provenance: dict[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LogSource:
+    """One authoritative terminal file and its numbered byte fragments, in assembly order."""
     terminal: Path | None
     fragments: tuple[Path, ...]
 

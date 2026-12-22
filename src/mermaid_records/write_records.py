@@ -1,43 +1,37 @@
 # SPDX-License-Identifier: MIT
 
-"""Format normalized record-family filenames."""
+"""Canonical record filenames, metadata and JSONL writing."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, TextIO
 
 from . import __version__
+from .parse_instrument_name import validate_instrument_serial
 
 
-CANONICAL_BASE_FILENAMES = frozenset(
-    {
-        "log_acquisition_records.jsonl",
-        "log_ascent_request_records.jsonl",
-        "log_gps_records.jsonl",
-        "log_pressure_temperature_records.jsonl",
-        "log_battery_records.jsonl",
-        "log_parameter_records.jsonl",
-        "log_testmode_records.jsonl",
-        "log_ctd_records.jsonl",
-        "log_iridium_records.jsonl",
-        "log_unclassified_records.jsonl",
-        "mer_environment_records.jsonl",
-        "mer_parameter_records.jsonl",
-        "mer_event_records.jsonl",
-    }
-)
+LOG_RECORD_FILENAMES = {
+    "acquisition": "log_acquisition_records.jsonl",
+    "ascent_request": "log_ascent_request_records.jsonl",
+    "gps": "log_gps_records.jsonl",
+    "pressure_temperature": "log_pressure_temperature_records.jsonl",
+    "battery": "log_battery_records.jsonl",
+    "parameter": "log_parameter_records.jsonl",
+    "testmode": "log_testmode_records.jsonl",
+    "ctd": "log_ctd_records.jsonl",
+    "iridium": "log_iridium_records.jsonl",
+    "unclassified": "log_unclassified_records.jsonl",
+}
 
+MER_RECORD_FILENAMES = {
+    "environment": "mer_environment_records.jsonl",
+    "parameter": "mer_parameter_records.jsonl",
+    "event": "mer_event_records.jsonl",
+}
 
-def validate_instrument_serial(instrument_serial: str) -> str:
-    """Return a normalized non-empty serial suitable for JSONL filenames."""
-
-    value = instrument_serial.strip()
-    if not value:
-        raise ValueError("instrument_serial must be non-empty")
-    if "/" in value or "\\" in value:
-        raise ValueError(f"instrument_serial must not contain path separators: {instrument_serial!r}")
-    return value
+CANONICAL_BASE_FILENAMES = frozenset((*LOG_RECORD_FILENAMES.values(), *MER_RECORD_FILENAMES.values()))
 
 
 def record_filename(base_filename: str, instrument_serial: str) -> str:
@@ -107,3 +101,8 @@ def with_record_metadata(
             }
         },
     }
+
+
+def write_jsonl_line(handle: TextIO, record: dict[str, object]) -> None:
+    handle.write(json.dumps(record, allow_nan=False))
+    handle.write("\n")

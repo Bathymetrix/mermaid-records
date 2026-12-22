@@ -169,4 +169,4 @@ For stateless `--input-file` runs, serial resolution uses nearby full serial pat
 
 - [README.md](../README.md) — release overview and canonical stateful example
 - [docs/limitations.md](limitations.md) — preservation limits and allowed transformations
-- [docs/notes/normalization_release_contract.md](notes/normalization_release_contract.md) — detailed behavioral contract
+- [docs/notes/normalization-release-contract.md](notes/normalization-release-contract.md) — detailed behavioral contract

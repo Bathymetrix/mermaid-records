@@ -5,23 +5,29 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-import re
 import shutil
 import sys
 import tempfile
 from typing import Callable
 
-from .bin2log import Bin2LogConfig, decode_workspace_logs, prepare_decode_workspace
-from .discovery import iter_bin_files, iter_raw_inputs
-from .format_datetime import format_utc_datetime
-from .format_record_filenames import validate_instrument_serial
-from .log_sources import LogSource, fragments_in_directory, group_log_sources, is_fragment, source_key
-from .manifest import (
+from . import __version__
+from .assemble_log_sources import LogSource, PreparedLog, group_log_sources
+from .decode_bin import BinDecodeConfig, decode_bin_sources
+from .discover_inputs import (
+    discover_explicit_inputs,
+    group_paths,
+    instrument_names_from_vit,
+    iter_raw_inputs,
+    select_authoritative_sources,
+    select_instrument_sources,
+)
+from .format_datetime import utc_now
+from .hash_sources import source_sha256
+from .store_manifests import (
+    IncompleteLogState,
     begin_instrument_run,
     build_outputs_manifest,
-    build_source_state,
     finalize_instrument_run,
     latest_outputs_manifest,
     latest_source_state,
@@ -36,51 +42,28 @@ from .normalize_mer import output_filenames as mer_output_filenames
 from .normalize_mer import write_mer_jsonl_families
 from .parse_instrument_name import (
     InstrumentName,
-    instrument_name_from_vit_path,
     maybe_parse_instrument_name,
     parse_instrument_name,
 )
-from .source_provenance import source_sha256
+from .plan_normalization import (
+    ExecutionMode,
+    FileDiff,
+    InstrumentRunSummary,
+    PlannedInstrumentRun,
+    has_kind,
+    plan_instrument,
+    previous_outputs_by_instrument_id,
+    source_problem,
+)
 
-type ExecutionMode = str
 type ProgressCallback = Callable[[str], None]
-
-
-@dataclass(slots=True)
-class InstrumentRunSummary:
-    """Per-instrument execution summary for one normalization run."""
-
-    instrument_id: str
-    instrument_serial: str
-    mode: str
-    output_dir: str
-    bin_count: int
-    log_count: int
-    mer_count: int
-    log_action: str
-    mer_action: str
-    decoder_state_invalidated: bool
-    fragment_count: int = 0
-
-
-@dataclass(slots=True)
-class PlannedInstrumentRun:
-    """Shared per-instrument plan used for real runs and dry runs."""
-
-    summary: InstrumentRunSummary
-    current_sources: list[Path]
-    instrument_output_dir: Path
-    log_diff: dict[str, list[dict[str, object]]]
-    mer_diff: dict[str, list[dict[str, object]]]
-    input_file_diffs: list[dict[str, object]]
-    missing_fragment_paths: dict[Path, list[Path]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class NormalizationPipelineSummary:
     """Aggregate summary for one normalization pipeline run."""
 
-    mode: str
+    mode: ExecutionMode
     input_root: str | None
     input_files: list[str]
     output_dir: str
@@ -97,7 +80,7 @@ class NormalizationPipelineSummary:
 class DryRunSummary:
     """Aggregate dry-run planning summary."""
 
-    mode: str
+    mode: ExecutionMode
     input_root: str | None
     input_files: list[str]
     output_dir: str
@@ -146,29 +129,11 @@ class RunMetrics:
     incomplete_log_sources: int = 0
 
 
-def instrument_has_bin_inputs(
-    input_root: Path,
-    *,
-    instrument_serial: str,
-) -> bool:
-    """Return whether one selected instrument has authoritative BIN inputs."""
-
-    target = parse_instrument_name(instrument_serial)
-    serial_map = _instrument_names_from_vit(input_root)
-    selected = _select_target_instrument_sources(
-        list(iter_bin_files(input_root)),
-        target=target,
-        input_root=input_root,
-        serial_map=serial_map,
-    )
-    return bool(selected)
-
-
 def run_normalization_pipeline(
     input_root: Path | None = None,
     *,
     output_dir: Path,
-    config: Bin2LogConfig | None = None,
+    config: BinDecodeConfig | None = None,
     input_files: list[Path] | None = None,
     instrument_serial: str | None = None,
     dry_run: bool = False,
@@ -184,545 +149,235 @@ def run_normalization_pipeline(
     mode = _detect_mode(input_root=input_root, input_files=input_files)
     if instrument_serial is not None and mode != "stateful":
         raise ValueError("instrument_serial requires stateful input_root mode")
-    target_instrument = (
-        parse_instrument_name(instrument_serial)
-        if instrument_serial is not None
-        else None
-    )
     if mode == "stateful":
         assert input_root is not None
-        return _run_stateful(
+        target = parse_instrument_name(instrument_serial) if instrument_serial is not None else None
+        grouped_sources, previous_outputs, serial_map = _discover_stateful(
+            input_root, output_dir, target, progress,
+        )
+    else:
+        assert input_files is not None
+        if output_dir_contains_manifests(output_dir):
+            raise ValueError(
+                "stateless mode cannot write into an output directory that already contains manifests"
+            )
+        _emit_progress(progress, f"Discovering explicit input files ({len(input_files)})")
+        grouped_sources = discover_explicit_inputs(input_files)
+        previous_outputs = {}
+        serial_map = {}
+
+    if not dry_run:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    metrics = RunMetrics(preflight_mode=config.preflight_mode if config else None)
+    plans: list[PlannedInstrumentRun] = []
+    for group_key in sorted(grouped_sources.keys() | previous_outputs.keys()):
+        plan = plan_instrument(
+            group_key=group_key,
+            current_sources=grouped_sources.get(group_key, []),
+            previous_output_dir=previous_outputs.get(group_key),
+            serial_map=serial_map,
             input_root=input_root,
             output_dir=output_dir,
             config=config,
-            target_instrument=target_instrument,
             dry_run=dry_run,
             force_rewrite=force_rewrite,
-            progress=progress,
-            generation_command=generation_command,
         )
-    assert input_files is not None
-    return _run_stateless(
-        input_files=input_files,
-        output_dir=output_dir,
-        config=config,
-        dry_run=dry_run,
-        force_rewrite=force_rewrite,
-        progress=progress,
-        generation_command=generation_command,
+        plans.append(plan)
+        _accumulate_diff_metrics(metrics, plan.input_file_diffs)
+        _accumulate_action_metrics(metrics, plan.summary)
+
+    input_root_text = input_root.as_posix() if input_root is not None else None
+    input_file_names = [path.as_posix() for path in sorted(input_files or [])]
+    if dry_run:
+        for plan in plans:
+            _accumulate_planned_log_metrics(metrics, plan)
+        _emit_progress(progress, "Dry-run planning complete")
+        return DryRunSummary(
+            mode=mode,
+            input_root=input_root_text,
+            input_files=input_file_names,
+            output_dir=output_dir.as_posix(),
+            instruments=[_dry_run_instrument_payload(plan) for plan in plans],
+            metrics=metrics,
+        )
+
+    for plan in plans:
+        _execute_instrument(
+            plan, input_root=input_root, config=config,
+            force_rewrite=force_rewrite, progress=progress, metrics=metrics,
+        )
+    write_normalization_manifest(
+        output_root=output_dir, input_root=input_root, generation_command=generation_command,
+    )
+    return NormalizationPipelineSummary(
+        mode=mode,
+        input_root=input_root_text,
+        input_files=input_file_names,
+        output_dir=output_dir.as_posix(),
+        processed_instruments=[plan.summary for plan in plans],
+        metrics=metrics,
     )
 
 
-def _run_stateful(
-    *,
-    input_root: Path,
-    output_dir: Path,
-    config: Bin2LogConfig | None,
-    target_instrument: InstrumentName | None,
-    dry_run: bool,
-    force_rewrite: bool,
+def _discover_stateful(
+    input_root: Path, output_dir: Path, target: InstrumentName | None,
     progress: ProgressCallback | None,
-    generation_command: str | None,
-) -> NormalizationPipelineSummary | DryRunSummary:
+) -> tuple[dict[str, list[Path]], dict[str, Path], dict[str, InstrumentName]]:
+    """Select authoritative current inputs and matching prior instrument outputs."""
     _emit_progress(progress, f"Discovering inputs under {input_root}")
-    serial_map = _instrument_names_from_vit(input_root)
-    discovered_paths = list(iter_raw_inputs(input_root, sort=True))
-    if target_instrument is not None:
-        _emit_progress(
-            progress,
-            f"Selecting instrument serial {target_instrument.serial}",
+    serial_map = instrument_names_from_vit(input_root)
+    discovered = list(iter_raw_inputs(input_root, sort=True))
+    if target is not None:
+        _emit_progress(progress, f"Selecting instrument serial {target.serial}")
+        discovered = select_instrument_sources(
+            discovered, target=target, input_root=input_root, serial_map=serial_map,
         )
-        discovered_paths = _select_target_instrument_sources(
-            discovered_paths,
-            target=target_instrument,
-            input_root=input_root,
-            serial_map=serial_map,
-        )
-        serial_map[target_instrument.raw_file_prefix] = target_instrument
-    discovered_sources = _group_paths(discovered_paths, serial_map=serial_map)
-    grouped_sources = {
-        group_key: _select_authoritative_sources(paths)
-        for group_key, paths in discovered_sources.items()
+        serial_map[target.raw_file_prefix] = target
+    grouped = {
+        key: select_authoritative_sources(paths)
+        for key, paths in group_paths(discovered, serial_map=serial_map).items()
     }
-    if not grouped_sources and target_instrument is None:
+    if not grouped and target is None:
         _emit_progress(
             progress,
             f"WARNING: no expected source files found under {input_root} (expected .BIN, .LOG, or .MER)",
         )
-    previous_outputs = _previous_outputs_by_instrument_id(output_dir, serial_map=serial_map) if output_dir.exists() else {}
-    if target_instrument is not None:
-        canonical_output = output_dir / target_instrument.serial
-        previous_output = (
-            canonical_output
-            if latest_source_state(canonical_output) is not None
-            else previous_outputs.get(target_instrument.serial) or previous_outputs.get(target_instrument.raw_file_prefix)
+    previous = (
+        previous_outputs_by_instrument_id(output_dir, serial_map=serial_map)
+        if output_dir.exists() else {}
+    )
+    if target is not None:
+        canonical = output_dir / target.serial
+        previous_dir = canonical if latest_source_state(canonical) is not None else (
+            previous.get(target.serial) or previous.get(target.raw_file_prefix)
         )
-        if previous_output is not None and previous_output.name != target_instrument.serial:
-            previous_name = maybe_parse_instrument_name(previous_output.name)
-            if previous_name is not None and previous_name.serial != target_instrument.serial:
-                previous_output = None
-        previous_outputs = (
-            {target_instrument.serial: previous_output}
-            if previous_output is not None
-            else {}
-        )
-        if not grouped_sources and not previous_outputs:
-            raise ValueError(
-                f"Instrument serial not found under input root: {target_instrument.serial}"
-            )
-    if not dry_run:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    all_group_keys = sorted(set(grouped_sources) | set(previous_outputs))
-    normalization_version = _normalization_version()
-    planned_instruments: list[PlannedInstrumentRun] = []
-    metrics = RunMetrics(preflight_mode=config.preflight_mode if config is not None else None)
+        if previous_dir is not None and previous_dir.name != target.serial:
+            previous_name = maybe_parse_instrument_name(previous_dir.name)
+            if previous_name is not None and previous_name.serial != target.serial:
+                previous_dir = None
+        previous = {target.serial: previous_dir} if previous_dir is not None else {}
+        if not grouped and not previous:
+            raise ValueError(f"Instrument serial not found under input root: {target.serial}")
+    return grouped, previous, serial_map
 
-    for group_key in all_group_keys:
-        current_sources = grouped_sources.get(group_key, [])
-        if any(path.suffix.upper() == ".BIN" for path in current_sources) and config is None:
-            raise ValueError("decoder config is required when BIN inputs are present")
 
-        previous_output_dir = previous_outputs.get(group_key)
-        instrument_name = _resolve_instrument_name(
-            group_key=group_key,
-            paths=current_sources,
-            input_root=input_root,
-            previous_output_dir=previous_output_dir,
-            serial_map=serial_map,
-        )
-        canonical_instrument_id = _canonical_instrument_id(group_key=group_key, instrument_name=instrument_name)
-        instrument_output_name = _instrument_output_name(
-            group_key=group_key,
-            previous_output_dir=previous_output_dir,
-            instrument_name=instrument_name,
-        )
-        instrument_serial = _derive_instrument_serial(
-            instrument_name=instrument_name,
-            fallback=instrument_output_name,
-        )
-        instrument_output_dir = output_dir / instrument_output_name
-        if not dry_run:
-            _migrate_output_dir(previous_output_dir, instrument_output_dir)
-        previous_state = latest_source_state(instrument_output_dir)
-        current_state = build_source_state(
-            raw_source_paths=current_sources,
-            config=config if _has_kind(current_sources, "bin") else None,
-            input_root=input_root,
-            normalization_version=normalization_version,
-            instrument_serial=instrument_serial,
-        )
-        decoder_state_invalidated = _decoder_state_invalidated(previous_state, current_state)
-        input_file_diffs = _diff_sources(
-            previous_state,
-            current_state,
-            {"bin", "log", "mer", "fragment"},
-            instrument_id=canonical_instrument_id,
-            instrument_serial=instrument_serial,
-            run_id=None,
-            decoder_state_changed=decoder_state_invalidated,
-        )
-        log_diff = _select_diff_rows(input_file_diffs, {"bin", "log", "fragment"})
-        mer_diff = _select_diff_rows(input_file_diffs, {"mer"})
-        missing_fragment_paths = _known_missing_fragments(previous_state, current_state)
-        summary = InstrumentRunSummary(
-            instrument_id=canonical_instrument_id,
-            instrument_serial=instrument_serial,
-            mode="stateful",
-            output_dir=instrument_output_dir.as_posix(),
-            bin_count=_count_kind(current_sources, "bin"),
-            log_count=_count_kind(current_sources, "log"),
-            mer_count=_count_kind(current_sources, "mer"),
-            log_action=_determine_action(
-                diff=log_diff,
-                invalidate=_general_invalidation(previous_state, current_state) or (
-                    decoder_state_invalidated and _bin_dependent(previous_state, current_state)
-                ) or bool(previous_state and (
-                    previous_state.get("incomplete_log_sources")
-                    or _existing_source_gained_fragment(previous_state, log_diff)
-                )),
-                force_rewrite=force_rewrite,
-            ),
-            mer_action=_determine_action(
-                diff=mer_diff,
-                invalidate=_general_invalidation(previous_state, current_state),
-                force_rewrite=force_rewrite,
-            ),
-            decoder_state_invalidated=decoder_state_invalidated,
-            fragment_count=_count_kind(current_sources, "fragment"),
-        )
-        planned_instruments.append(
-            PlannedInstrumentRun(
-                summary=summary,
-                current_sources=current_sources,
-                instrument_output_dir=instrument_output_dir,
-                log_diff=log_diff,
-                mer_diff=mer_diff,
-                input_file_diffs=input_file_diffs,
-                missing_fragment_paths=missing_fragment_paths,
-            )
-        )
-        _accumulate_diff_metrics(metrics, input_file_diffs)
-        _accumulate_action_metrics(metrics, summary)
+@dataclass(slots=True)
+class RunIssues:
+    """Recoverable issues for one instrument, written with the stateful manifest."""
 
-    if dry_run:
-        for plan in planned_instruments:
-            _accumulate_planned_log_metrics(metrics, plan)
-        _emit_progress(progress, "Dry-run planning complete")
-        return DryRunSummary(
-            mode="stateful",
-            input_root=input_root.as_posix(),
-            input_files=[],
-            output_dir=output_dir.as_posix(),
-            instruments=[_dry_run_instrument_payload(plan) for plan in planned_instruments],
-            metrics=metrics,
-        )
+    run_id: str | None = None
+    malformed_log_lines: list[dict[str, object]] = field(default_factory=list)
+    skipped_log_files: list[dict[str, object]] = field(default_factory=list)
+    incomplete_log_sources: list[IncompleteLogState] = field(default_factory=list)
+    malformed_mer_blocks: list[dict[str, object]] = field(default_factory=list)
+    skipped_mer_files: list[dict[str, object]] = field(default_factory=list)
 
-    processed_instruments: list[InstrumentRunSummary] = []
-    for plan in planned_instruments:
-        current_sources = plan.current_sources
-        summary = plan.summary
-        _emit_progress(progress, f"Processing instrument {summary.instrument_id}")
-        previous_outputs = latest_outputs_manifest(plan.instrument_output_dir)
-        if force_rewrite:
-            _remove_package_owned_outputs(plan.instrument_output_dir)
-        _ensure_canonical_instrument_layout(
-            instrument_output_dir=plan.instrument_output_dir,
-            include_state_files=True,
-            instrument_serial=summary.instrument_serial,
-        )
-        _reset_preflight_status(plan.instrument_output_dir)
 
+def _execute_instrument(
+    plan: PlannedInstrumentRun,
+    *,
+    input_root: Path | None,
+    config: BinDecodeConfig | None,
+    force_rewrite: bool,
+    progress: ProgressCallback | None,
+    metrics: RunMetrics,
+) -> None:
+    """Execute one plan and persist run diagnostics in stateful mode."""
+    stateful = input_root is not None
+    summary = plan.summary
+    output_dir = plan.instrument_output_dir
+    _emit_progress(progress, f"Processing instrument {summary.instrument_id}")
+    previous_outputs = latest_outputs_manifest(output_dir) if stateful else None
+    if force_rewrite or (not stateful and _overall_instrument_action(summary) == "rewrite"):
+        _remove_package_owned_outputs(output_dir)
+    _ensure_canonical_instrument_layout(
+        instrument_output_dir=output_dir,
+        include_state_files=stateful,
+        instrument_serial=summary.instrument_serial,
+    )
+    _reset_preflight_status(output_dir)
+    issues = RunIssues()
+    context = None
+    if stateful:
         record_pruned_sources(
-            instrument_output_dir=plan.instrument_output_dir,
+            instrument_output_dir=output_dir,
             instrument_id=summary.instrument_id,
             instrument_serial=summary.instrument_serial,
             removed_sources=plan.log_diff["removed"] + plan.mer_diff["removed"],
         )
-
-        run_context = begin_instrument_run(
-            instrument_output_dir=plan.instrument_output_dir,
+        context = begin_instrument_run(
+            instrument_output_dir=output_dir,
             input_root=input_root,
-            raw_source_paths=current_sources,
-            config=config if _has_kind(current_sources, "bin") else None,
-            normalization_version=normalization_version,
+            raw_source_paths=plan.current_sources,
+            config=config if has_kind(plan.current_sources, "bin") else None,
+            normalization_version=__version__,
             instrument_serial=summary.instrument_serial,
         )
-        run_id = str(run_context["run_id"])
-        input_file_diffs = [{**row, "run_id": run_id} for row in plan.input_file_diffs]
-        malformed_log_lines: list[dict[str, object]] = []
-        skipped_log_files: list[dict[str, object]] = []
-        incomplete_log_sources: list[dict[str, object]] = []
-        malformed_mer_blocks: list[dict[str, object]] = []
-        skipped_mer_files: list[dict[str, object]] = []
-        log_paths = _rewrite_paths(summary.log_action, current_sources, plan.log_diff, "log")
-        bin_paths = _rewrite_paths(summary.log_action, current_sources, plan.log_diff, "bin")
-        fragment_paths = _rewrite_paths(summary.log_action, current_sources, plan.log_diff, "fragment")
-        mer_paths = _rewrite_paths(summary.mer_action, current_sources, plan.mer_diff, "mer")
-
-        error: BaseException | None = None
-        try:
-            log_summary = _execute_log_family(
-                instrument_output_dir=plan.instrument_output_dir,
-                action=summary.log_action,
-                log_paths=log_paths,
-                bin_paths=bin_paths,
-                fragment_paths=fragment_paths,
-                config=config,
-                instrument_id=summary.instrument_id,
-                instrument_serial=summary.instrument_serial,
-                progress=progress,
-                run_id=run_id,
-                malformed_log_lines=malformed_log_lines,
-                skipped_log_files=skipped_log_files,
-                incomplete_log_sources=incomplete_log_sources,
-                missing_fragment_paths=plan.missing_fragment_paths,
-                metrics=metrics,
-            )
-            _execute_mer_family(
-                instrument_output_dir=plan.instrument_output_dir,
-                action=summary.mer_action,
-                mer_paths=mer_paths,
-                instrument_id=summary.instrument_id,
-                instrument_serial=summary.instrument_serial,
-                progress=progress,
-                run_id=run_id,
-                malformed_mer_blocks=malformed_mer_blocks,
-                skipped_mer_files=skipped_mer_files,
-            )
-        except BaseException as exc:
-            error = exc
-            raise
-        finally:
-            _ensure_canonical_instrument_layout(
-                instrument_output_dir=plan.instrument_output_dir,
-                include_state_files=True,
-                instrument_serial=summary.instrument_serial,
-            )
-            _emit_progress(progress, f"Writing manifests for instrument {summary.instrument_id}")
-            finalize_instrument_run(
-                context=run_context,
-                preflight_mode=config.preflight_mode if config is not None and _has_kind(current_sources, "bin") else None,
-                error=error,
-                input_file_diffs=_public_diff_rows(input_file_diffs),
-                malformed_log_lines=malformed_log_lines,
-                skipped_log_files=skipped_log_files,
-                malformed_mer_blocks=malformed_mer_blocks,
-                skipped_mer_files=skipped_mer_files,
-                incomplete_log_sources=incomplete_log_sources,
-            )
-
-        _accumulate_issue_metrics(
-            metrics,
-            malformed_log_lines=malformed_log_lines,
-            skipped_log_files=skipped_log_files,
-            malformed_mer_blocks=malformed_mer_blocks,
-            skipped_mer_files=skipped_mer_files,
-        )
-        _accumulate_output_metrics(
-            metrics,
-            previous_outputs=previous_outputs,
-            current_outputs=build_outputs_manifest(plan.instrument_output_dir),
-            log_action=summary.log_action,
-            mer_action=summary.mer_action,
-            log_summary=log_summary,
-        )
-        processed_instruments.append(summary)
-
-    write_normalization_manifest(
-        output_root=output_dir,
-        input_root=input_root,
-        generation_command=generation_command,
-    )
-    return NormalizationPipelineSummary(
-        mode="stateful",
-        input_root=input_root.as_posix(),
-        input_files=[],
-        output_dir=output_dir.as_posix(),
-        processed_instruments=processed_instruments,
-        metrics=metrics,
-    )
-
-
-def _run_stateless(
-    *,
-    input_files: list[Path],
-    output_dir: Path,
-    config: Bin2LogConfig | None,
-    dry_run: bool,
-    force_rewrite: bool,
-    progress: ProgressCallback | None,
-    generation_command: str | None,
-) -> NormalizationPipelineSummary | DryRunSummary:
-    if output_dir_contains_manifests(output_dir):
-        raise ValueError(
-            "stateless mode cannot write into an output directory that already contains manifests"
-        )
-
-    # Explicit terminal files still represent the full manufacturer source.
-    selected_paths = list(input_files)
-    directory_fragments: dict[Path, dict[str, list[Path]]] = {}
-    for path in input_files:
-        if path.suffix.upper() in {".LOG", ".BIN"}:
-            if path.parent not in directory_fragments:
-                directory_fragments[path.parent] = fragments_in_directory(path.parent)
-            selected_paths.extend(directory_fragments[path.parent].get(path.stem.casefold(), []))
-    grouped_sources = {
-        group_key: _select_authoritative_sources(paths)
-        for group_key, paths in _group_paths(selected_paths).items()
-    }
-    _emit_progress(progress, f"Discovering explicit input files ({len(input_files)})")
-    if not dry_run:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    normalization_version = _normalization_version()
-    processed_instruments: list[InstrumentRunSummary] = []
-    dry_run_instruments: list[dict[str, object]] = []
-    metrics = RunMetrics(preflight_mode=config.preflight_mode if config is not None else None)
-
-    for group_key, current_sources in sorted(grouped_sources.items()):
-        if any(path.suffix.upper() == ".BIN" for path in current_sources) and config is None:
-            raise ValueError("decoder config is required when BIN inputs are present")
-        instrument_name = _resolve_instrument_name(
-            group_key=group_key,
-            paths=current_sources,
-            input_root=None,
-            previous_output_dir=None,
-            serial_map={},
-        )
-        canonical_instrument_id = _canonical_instrument_id(group_key=group_key, instrument_name=instrument_name)
-        instrument_output_name = _instrument_output_name(
-            group_key=group_key,
-            previous_output_dir=None,
-            instrument_name=instrument_name,
-        )
-        instrument_serial = _derive_instrument_serial(
-            instrument_name=instrument_name,
-            fallback=instrument_output_name,
-        )
-        instrument_output_dir = output_dir / instrument_output_name
-        input_file_diffs = _diff_sources(
-            None,
-            build_source_state(
-                raw_source_paths=current_sources,
-                config=config if _has_kind(current_sources, "bin") else None,
-                input_root=Path("."),
-                normalization_version=normalization_version,
-                instrument_serial=instrument_serial,
-            ),
-            {"bin", "log", "mer", "fragment"},
-            instrument_id=canonical_instrument_id,
-            instrument_serial=instrument_serial,
-            run_id=None,
-            decoder_state_changed=False,
-        )
-        summary = InstrumentRunSummary(
-            instrument_id=canonical_instrument_id,
-            instrument_serial=instrument_serial,
-            mode="stateless",
-            output_dir=instrument_output_dir.as_posix(),
-            bin_count=_count_kind(current_sources, "bin"),
-            log_count=_count_kind(current_sources, "log"),
-            mer_count=_count_kind(current_sources, "mer"),
-            log_action=(
-                "rewrite"
-                if any(_has_kind(current_sources, kind) for kind in ("bin", "log", "fragment"))
-                else "noop"
-            ),
-            mer_action=(
-                "rewrite"
-                if _has_kind(current_sources, "mer")
-                else "noop"
-            ),
-            decoder_state_invalidated=False,
-            fragment_count=_count_kind(current_sources, "fragment"),
-        )
-        _accumulate_diff_metrics(metrics, input_file_diffs)
-        _accumulate_action_metrics(metrics, summary)
-        if dry_run:
-            plan = PlannedInstrumentRun(
-                summary=summary,
-                current_sources=current_sources,
-                instrument_output_dir=instrument_output_dir,
-                log_diff=_select_diff_rows(input_file_diffs, {"bin", "log", "fragment"}),
-                mer_diff=_select_diff_rows(input_file_diffs, {"mer"}),
-                input_file_diffs=input_file_diffs,
-            )
-            _accumulate_planned_log_metrics(metrics, plan)
-            dry_run_instruments.append(_dry_run_instrument_payload(plan))
-            continue
-
-        _emit_progress(progress, f"Processing instrument {summary.instrument_id}")
-        if _overall_instrument_action(summary) == "rewrite":
-            _remove_package_owned_outputs(instrument_output_dir)
-        _ensure_canonical_instrument_layout(
-            instrument_output_dir=instrument_output_dir,
-            include_state_files=False,
-            instrument_serial=summary.instrument_serial,
-        )
-        _reset_preflight_status(instrument_output_dir)
-        malformed_log_lines: list[dict[str, object]] = []
-        skipped_log_files: list[dict[str, object]] = []
-        malformed_mer_blocks: list[dict[str, object]] = []
-        skipped_mer_files: list[dict[str, object]] = []
-        log_paths = _selected_paths(current_sources, {"log"})
-        bin_paths = _selected_paths(current_sources, {"bin"})
-        mer_paths = _selected_paths(current_sources, {"mer"})
+        issues.run_id = context.run_id
+    error = None
+    try:
         log_summary = _execute_log_family(
-            instrument_output_dir=instrument_output_dir,
-            action=summary.log_action,
-            log_paths=log_paths,
-            bin_paths=bin_paths,
-            fragment_paths=_selected_paths(current_sources, {"fragment"}),
-            config=config,
-            instrument_id=summary.instrument_id,
-            instrument_serial=summary.instrument_serial,
-            progress=progress,
-            run_id=None,
-            malformed_log_lines=None,
-            skipped_log_files=None,
-            incomplete_log_sources=None,
-            missing_fragment_paths={},
-            metrics=metrics,
-            fail_on_malformed=True,
+            plan, config=config, progress=progress, issues=issues, metrics=metrics,
         )
-        _execute_mer_family(
-            instrument_output_dir=instrument_output_dir,
-            action=summary.mer_action,
-            mer_paths=mer_paths,
-            instrument_id=summary.instrument_id,
-            instrument_serial=summary.instrument_serial,
-            progress=progress,
-            run_id=None,
-            malformed_mer_blocks=None,
-            skipped_mer_files=None,
-            fail_on_malformed=True,
-        )
-        _ensure_canonical_instrument_layout(
-            instrument_output_dir=instrument_output_dir,
-            include_state_files=False,
-            instrument_serial=summary.instrument_serial,
-        )
-        _accumulate_issue_metrics(
-            metrics,
-            malformed_log_lines=malformed_log_lines,
-            skipped_log_files=skipped_log_files,
-            malformed_mer_blocks=malformed_mer_blocks,
-            skipped_mer_files=skipped_mer_files,
-        )
-        _accumulate_output_metrics(
-            metrics,
-            previous_outputs=None,
-            current_outputs=build_outputs_manifest(instrument_output_dir),
-            log_action=summary.log_action,
-            mer_action=summary.mer_action,
-            log_summary=log_summary,
-        )
-        processed_instruments.append(summary)
-
-    if dry_run:
-        _emit_progress(progress, "Dry-run planning complete")
-        return DryRunSummary(
-            mode="stateless",
-            input_root=None,
-            input_files=[path.as_posix() for path in sorted(input_files)],
-            output_dir=output_dir.as_posix(),
-            instruments=dry_run_instruments,
-            metrics=metrics,
-        )
-
-    write_normalization_manifest(
-        output_root=output_dir,
-        input_root=None,
-        generation_command=generation_command,
+        _execute_mer_family(plan, progress=progress, issues=issues)
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        if stateful or error is None:
+            _ensure_canonical_instrument_layout(
+                instrument_output_dir=output_dir,
+                include_state_files=stateful,
+                instrument_serial=summary.instrument_serial,
+            )
+        if context is not None:
+            _emit_progress(progress, f"Writing manifests for instrument {summary.instrument_id}")
+            for row in plan.input_file_diffs:
+                row["run_id"] = issues.run_id
+            finalize_instrument_run(
+                context=context,
+                preflight_mode=config.preflight_mode if config and has_kind(plan.current_sources, "bin") else None,
+                error=error,
+                input_file_diffs=_public_diff_rows(plan.input_file_diffs),
+                malformed_log_lines=issues.malformed_log_lines,
+                skipped_log_files=issues.skipped_log_files,
+                incomplete_log_sources=issues.incomplete_log_sources,
+                malformed_mer_blocks=issues.malformed_mer_blocks,
+                skipped_mer_files=issues.skipped_mer_files,
+            )
+    _accumulate_issue_metrics(
+        metrics,
+        malformed_log_lines=issues.malformed_log_lines,
+        skipped_log_files=issues.skipped_log_files,
+        malformed_mer_blocks=issues.malformed_mer_blocks,
+        skipped_mer_files=issues.skipped_mer_files,
     )
-    return NormalizationPipelineSummary(
-        mode="stateless",
-        input_root=None,
-        input_files=[path.as_posix() for path in sorted(input_files)],
-        output_dir=output_dir.as_posix(),
-        processed_instruments=processed_instruments,
-        metrics=metrics,
+    _accumulate_output_metrics(
+        metrics,
+        previous_outputs=previous_outputs,
+        current_outputs=build_outputs_manifest(output_dir),
+        log_action=summary.log_action,
+        mer_action=summary.mer_action,
+        log_summary=log_summary,
     )
 
 
 def _execute_log_family(
-    *,
-    instrument_output_dir: Path,
-    action: str,
-    log_paths: list[Path],
-    bin_paths: list[Path],
-    fragment_paths: list[Path],
-    config: Bin2LogConfig | None,
-    instrument_id: str,
-    instrument_serial: str,
-    progress: ProgressCallback | None,
-    run_id: str | None,
-    malformed_log_lines: list[dict[str, object]] | None,
-    skipped_log_files: list[dict[str, object]] | None,
-    incomplete_log_sources: list[dict[str, object]] | None,
-    missing_fragment_paths: dict[Path, list[Path]],
-    metrics: RunMetrics,
-    fail_on_malformed: bool = False,
+    plan: PlannedInstrumentRun, *, config: BinDecodeConfig | None,
+    progress: ProgressCallback | None, issues: RunIssues, metrics: RunMetrics,
 ) -> LogJsonlSummary | None:
+    """Prepare authoritative LOG sources, write the families, and publish the staged files."""
+    summary = plan.summary
+    instrument_output_dir = plan.instrument_output_dir
+    instrument_id = summary.instrument_id
+    instrument_serial = summary.instrument_serial
+    action = summary.log_action
+    fail_on_malformed = summary.mode == "stateless"
+    log_paths, bin_paths, fragment_paths = (
+        plan.paths_to_process(kind)
+        for kind in ("log", "bin", "fragment")
+    )
+    missing_fragment_paths = plan.missing_fragment_paths
     output_filenames = log_output_filenames(instrument_serial)
     destinations = [instrument_output_dir / filename for filename in output_filenames.values()]
     if action == "noop":
@@ -740,37 +395,33 @@ def _execute_log_family(
     instrument_output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mermaid-log-family-") as tmpdir:
         temp_dir = Path(tmpdir)
-        rendered_paths: list[Path] = []
-        authoritative_source_files: dict[Path, Path] = {}
-        provenance: dict[Path, dict[str, object]] = {}
-        bin_batches: list[list[LogSource]] = []
-        bins_per_stem: dict[str, int] = {}
+        prepared_logs: list[PreparedLog] = []
+        bin_sources: list[LogSource] = []
 
         def report_incomplete(source: LogSource, error: str) -> None:
             message = f"Incomplete LOG/BIN source {source.path}: {error}"
             if fail_on_malformed:
                 raise ValueError(message)
-            assert incomplete_log_sources is not None and skipped_log_files is not None
-            issue = {
+            issue: IncompleteLogState = {
                 "source_file": source.path.as_posix(),
                 "parts": [part.as_posix() for part in source.parts],
                 "error": error,
             }
             if source.path in missing_fragment_paths:
                 issue["missing_parts"] = [part.as_posix() for part in missing_fragment_paths[source.path]]
-            incomplete_log_sources.append(issue)
-            skipped_log_files.append({
+            issues.incomplete_log_sources.append(issue)
+            issues.skipped_log_files.append({
                 **issue,
-                "run_id": run_id,
+                "run_id": issues.run_id,
                 "instrument_id": instrument_id,
                 "instrument_serial": instrument_serial,
-                "skipped_at": format_utc_datetime(datetime.now(timezone.utc)),
+                "skipped_at": utc_now(),
             })
             metrics.incomplete_log_sources += 1
             print(f"WARNING: {message}", file=sys.stderr)
 
         for index, source in enumerate(sources):
-            problem = _source_problem(source, missing_fragment_paths)
+            problem = source_problem(source, missing_fragment_paths)
             if problem:
                 report_incomplete(source, problem)
                 continue
@@ -779,79 +430,36 @@ def _execute_log_family(
                     metrics.empty_bin_files += 1
                     print(f"WARNING: Empty BIN source {source.path}", file=sys.stderr)
                     continue
-                # The decoder uses flat filenames. Separate duplicate stems into
-                # distinct batches so a copied source cannot overwrite another.
-                stem = source.path.stem.casefold()
-                batch_index = bins_per_stem.get(stem, 0)
-                bins_per_stem[stem] = batch_index + 1
-                if batch_index == len(bin_batches):
-                    bin_batches.append([])
-                bin_batches[batch_index].append(source)
+                bin_sources.append(source)
                 continue
-            readable = source.path
             if source.fragments:
                 readable = temp_dir / f"native-{index}" / source.path.name
                 readable.parent.mkdir()
-                provenance[readable] = source.assemble(readable)
-            rendered_paths.append(readable)
-            authoritative_source_files[readable] = source.path
+                prepared_logs.append(PreparedLog(readable, source.path, source.assemble(readable)))
+            else:
+                prepared_logs.append(PreparedLog(source.path, source.path))
 
-        if bin_batches:
+        if bin_sources:
             assert config is not None
             _emit_progress(progress, f"Running BIN decode for instrument {instrument_id}")
-            decode_config = Bin2LogConfig(
-                python_executable=config.python_executable,
-                decoder_script=config.decoder_script,
-                preflight_mode=config.preflight_mode,
-                preflight_status_dir=instrument_output_dir,
+            decode_config = BinDecodeConfig(
+                python_executable=config.python_executable, decoder_script=config.decoder_script,
+                preflight_mode=config.preflight_mode, preflight_status_dir=instrument_output_dir,
                 environment_fingerprint=config.environment_fingerprint,
             )
-            for batch_index, batch in enumerate(bin_batches):
-                workdir = temp_dir / f"decoded-{batch_index}"
-                workdir.mkdir()
-                batch_provenance = {}
-                try:
-                    for source in batch:
-                        copied = workdir / source.path.name
-                        batch_provenance[source.path] = source.assemble(copied)
-                    prepare_decode_workspace(workdir, config=decode_config, refresh_database=batch_index == 0)
-                    decoded_log_paths = decode_workspace_logs(workdir, config=decode_config)
-                    decoded_sources = _map_decoded_logs_to_bin_sources(
-                        decoded_log_paths,
-                        bin_paths=[source.path for source in batch],
-                    )
-                except Exception as exc:
-                    paths_text = ", ".join(source.path.as_posix() for source in batch)
-                    raise ValueError(
-                        f"Error while decoding BIN source(s) {paths_text}: {exc}"
-                    ) from exc
-                decoded_by_source: dict[Path, list[Path]] = {}
-                for path, original in decoded_sources.items():
-                    if path.stat().st_size:
-                        decoded_by_source.setdefault(original, []).append(path)
-                for source in batch:
-                    logs = decoded_by_source.get(source.path, [])
-                    if not logs:
-                        report_incomplete(source, "Nonempty BIN produced no nonempty decoded LOG")
-                        continue
-                    if len(logs) != 1:
-                        report_incomplete(source, "BIN produced multiple nonempty decoded LOGs")
-                        continue
-                    readable = logs[0]
-                    rendered_paths.append(readable)
-                    authoritative_source_files[readable] = source.path
-                    provenance[readable] = batch_provenance[source.path]
-                    metrics.bin_files_decoded += 1
+            decoded, omissions = decode_bin_sources(bin_sources, temp_dir, config=decode_config)
+            prepared_logs.extend(decoded)
+            metrics.bin_files_decoded += len(decoded)
+            for source, error in omissions:
+                report_incomplete(source, error)
         log_summary = write_log_jsonl_families(
-            rendered_paths,
+            prepared_logs,
             temp_dir,
             instrument_id=instrument_id,
             instrument_serial=instrument_serial,
-            authoritative_source_files=authoritative_source_files,
-            authoritative_source_provenance=provenance,
-            run_id=run_id,
-            malformed_log_lines=malformed_log_lines,
-            skipped_log_files=skipped_log_files,
+            run_id=issues.run_id,
+            malformed_log_lines=issues.malformed_log_lines if not fail_on_malformed else None,
+            skipped_log_files=issues.skipped_log_files if not fail_on_malformed else None,
             fail_on_malformed=fail_on_malformed,
         )
         if action == "append":
@@ -869,19 +477,15 @@ def _execute_log_family(
         return log_summary
 
 
-def _execute_mer_family(
-    *,
-    instrument_output_dir: Path,
-    action: str,
-    mer_paths: list[Path],
-    instrument_id: str,
-    instrument_serial: str,
-    progress: ProgressCallback | None,
-    run_id: str | None,
-    malformed_mer_blocks: list[dict[str, object]] | None,
-    skipped_mer_files: list[dict[str, object]] | None,
-    fail_on_malformed: bool = False,
-) -> None:
+def _execute_mer_family(plan: PlannedInstrumentRun, *, progress: ProgressCallback | None, issues: RunIssues) -> None:
+    """Write MER families into temporary storage before publishing the selected update."""
+    summary = plan.summary
+    instrument_output_dir = plan.instrument_output_dir
+    instrument_id = summary.instrument_id
+    instrument_serial = summary.instrument_serial
+    action = summary.mer_action
+    mer_paths = plan.paths_to_process("mer")
+    fail_on_malformed = summary.mode == "stateless"
     output_filenames = mer_output_filenames(instrument_serial)
     destinations = [instrument_output_dir / filename for filename in output_filenames.values()]
     if action == "noop":
@@ -901,9 +505,9 @@ def _execute_mer_family(
             temp_dir,
             instrument_id=instrument_id,
             instrument_serial=instrument_serial,
-            run_id=run_id,
-            malformed_mer_blocks=malformed_mer_blocks,
-            skipped_mer_files=skipped_mer_files,
+            run_id=issues.run_id,
+            malformed_mer_blocks=issues.malformed_mer_blocks if not fail_on_malformed else None,
+            skipped_mer_files=issues.skipped_mer_files if not fail_on_malformed else None,
             fail_on_malformed=fail_on_malformed,
         )
         if action == "append":
@@ -926,6 +530,7 @@ def _append_rendered_outputs(
     destination_dir: Path,
     filenames: list[str],
 ) -> None:
+    """Append complete staged JSONL records to the existing family files."""
     for filename in filenames:
         source = temp_dir / filename
         if not source.exists() or source.stat().st_size == 0:
@@ -942,6 +547,7 @@ def _replace_rendered_outputs(
     destination_dir: Path,
     filenames: list[str],
 ) -> None:
+    """Replace each selected family with its newly rendered output."""
     destination_dir.mkdir(parents=True, exist_ok=True)
     for filename in filenames:
         source = temp_dir / filename
@@ -966,6 +572,7 @@ def _reset_preflight_status(instrument_output_dir: Path) -> None:
 
 
 def _remove_package_owned_outputs(instrument_output_dir: Path) -> None:
+    """Remove generated family files and state before an explicit clean rewrite."""
     if not instrument_output_dir.exists():
         return
 
@@ -1015,164 +622,6 @@ def _detect_mode(
     return "stateful" if has_root else "stateless"
 
 
-def _group_paths(
-    paths: list[Path], *, serial_map: dict[str, InstrumentName] | None = None,
-) -> dict[str, list[Path]]:
-    grouped: dict[str, list[Path]] = {}
-    seen: set[Path] = set()
-    for path in sorted(paths):
-        if path.resolve() in seen:
-            continue
-        seen.add(path.resolve())
-        grouped.setdefault(_source_instrument_key(path, serial_map or {}), []).append(path)
-    return grouped
-
-
-def _source_instrument_key(path: Path, serial_map: dict[str, InstrumentName]) -> str:
-    prefix = _raw_file_prefix(path)
-    for ancestor in path.parents:
-        name = maybe_parse_instrument_name(ancestor.name)
-        if name is not None:
-            return name.serial
-    mapped = serial_map.get(prefix)
-    return mapped.serial if mapped is not None else prefix
-
-
-def _select_target_instrument_sources(
-    paths: list[Path],
-    *,
-    target: InstrumentName,
-    input_root: Path,
-    serial_map: dict[str, InstrumentName],
-) -> list[Path]:
-    """Select raw sources belonging to one explicitly requested serial."""
-
-    selected: list[Path] = []
-    paths = [path for path in paths if _raw_file_prefix(path) == target.raw_file_prefix]
-    mapped_name = serial_map.get(target.raw_file_prefix)
-    local_bins = {source_key(path) for path in paths if path.suffix.upper() == ".BIN"}
-    log_serials = {
-        source_key(path): _serial_from_log(path)
-        for path in paths if path.suffix.upper() == ".LOG"
-        and source_key(path) not in local_bins
-    }
-    for path in paths:
-        contextual_name = _instrument_name_from_path_context(path, input_root=input_root)
-        if contextual_name is not None:
-            if contextual_name.serial == target.serial:
-                selected.append(path)
-            continue
-
-        if path.suffix.upper() == ".LOG" or is_fragment(path):
-            log_serial = log_serials.get(source_key(path))
-            if log_serial is not None:
-                if log_serial == target.serial:
-                    selected.append(path)
-                continue
-
-        if mapped_name is None or mapped_name.serial == target.serial:
-            selected.append(path)
-    return selected
-
-
-def _instrument_name_from_path_context(
-    path: Path,
-    *,
-    input_root: Path,
-) -> InstrumentName | None:
-    """Return the nearest full instrument serial encoded in a source path."""
-
-    for ancestor in path.parents:
-        if ancestor == input_root.parent:
-            break
-        parsed = maybe_parse_instrument_name(ancestor.name)
-        if parsed is not None:
-            return parsed
-    return None
-
-
-def _select_authoritative_sources(paths: list[Path]) -> list[Path]:
-    """Discard native LOG inputs shadowed by same-stem BIN inputs."""
-
-    bin_stems = {
-        path.stem.casefold()
-        for path in paths
-        if path.suffix.upper() == ".BIN"
-    }
-    local_bins = {source_key(path) for path in paths if path.suffix.upper() == ".BIN"}
-    shadowed_log_groups = {
-        source_key(path) for path in paths
-        if path.suffix.upper() == ".LOG" and path.stem.casefold() in bin_stems
-        and source_key(path) not in local_bins
-    }
-    return [
-        path
-        for path in paths
-        if not (
-            path.suffix.upper() == ".LOG"
-            and path.stem.casefold() in bin_stems
-        )
-        and not (is_fragment(path) and source_key(path) in shadowed_log_groups)
-    ]
-
-
-def _map_decoded_logs_to_bin_sources(
-    decoded_log_paths: list[Path],
-    *,
-    bin_paths: list[Path],
-) -> dict[Path, Path]:
-    """Map readable decoder LOG artifacts to their authoritative BIN inputs."""
-
-    bins_by_stem: dict[str, list[Path]] = {}
-    for bin_path in bin_paths:
-        bins_by_stem.setdefault(bin_path.stem.casefold(), []).append(bin_path)
-
-    source_files: dict[Path, Path] = {}
-    for log_path in decoded_log_paths:
-        candidates = bins_by_stem.get(log_path.stem.casefold(), [])
-        if len(candidates) == 1:
-            source_files[log_path] = candidates[0]
-            continue
-        if not candidates and len(bin_paths) == 1:
-            source_files[log_path] = bin_paths[0]
-            continue
-        candidate_names = ", ".join(path.name for path in candidates) or "none"
-        raise ValueError(
-            "Cannot resolve authoritative BIN source for decoded LOG "
-            f"{log_path.name}; matching BIN inputs: {candidate_names}"
-        )
-    return source_files
-
-
-def _raw_file_prefix(path: Path) -> str:
-    return path.stem.split("_", maxsplit=1)[0]
-
-
-def _instrument_output_name(
-    *,
-    group_key: str,
-    previous_output_dir: Path | None,
-    instrument_name: InstrumentName | None,
-) -> str:
-    if instrument_name is not None:
-        return instrument_name.serial
-    if previous_output_dir is not None and _looks_like_full_serial(previous_output_dir.name):
-        return previous_output_dir.name
-    if previous_output_dir is not None:
-        return previous_output_dir.name
-    return group_key
-
-
-def _derive_instrument_serial(
-    *,
-    instrument_name: InstrumentName | None,
-    fallback: str,
-) -> str:
-    if instrument_name is not None:
-        return validate_instrument_serial(instrument_name.serial)
-    return validate_instrument_serial(fallback)
-
-
 def _canonical_instrument_jsonl_filenames(instrument_serial: str) -> tuple[str, ...]:
     return tuple(
         [
@@ -1182,341 +631,7 @@ def _canonical_instrument_jsonl_filenames(instrument_serial: str) -> tuple[str, 
     )
 
 
-def _instrument_names_from_vit(input_root: Path) -> dict[str, InstrumentName]:
-    serial_map: dict[str, InstrumentName] = {}
-    for path in sorted(input_root.glob("*.vit")) + sorted(input_root.glob("*.VIT")):
-        instrument_name = instrument_name_from_vit_path(path)
-        if instrument_name is None:
-            continue
-        serial_map[instrument_name.raw_file_prefix] = instrument_name
-    return serial_map
-
-
-def _resolve_instrument_name(
-    *,
-    group_key: str,
-    paths: list[Path],
-    input_root: Path | None,
-    previous_output_dir: Path | None,
-    serial_map: dict[str, InstrumentName],
-) -> InstrumentName | None:
-    explicit_name = maybe_parse_instrument_name(group_key)
-    if explicit_name is not None:
-        return explicit_name
-    if group_key in serial_map:
-        return serial_map[group_key]
-    if input_root is not None:
-        candidate = maybe_parse_instrument_name(input_root.name)
-        if candidate is not None and candidate.raw_file_prefix == group_key:
-            return candidate
-    if previous_output_dir is not None:
-        candidate = maybe_parse_instrument_name(previous_output_dir.name)
-        if candidate is not None:
-            return candidate
-    for path in paths:
-        for ancestor in path.parents:
-            if input_root is not None and ancestor == input_root.parent:
-                break
-            candidate = maybe_parse_instrument_name(ancestor.name)
-            if candidate is not None:
-                return candidate
-    for path in paths:
-        serial = _serial_from_log(path)
-        if serial is not None:
-            candidate = maybe_parse_instrument_name(serial)
-            if candidate is not None:
-                return candidate
-    return None
-
-
-def _looks_like_full_serial(name: str) -> bool:
-    return maybe_parse_instrument_name(name) is not None
-
-
-def _canonical_instrument_id(*, group_key: str, instrument_name: InstrumentName | None) -> str:
-    if instrument_name is not None:
-        return instrument_name.instrument_id
-    return group_key
-
-
-def _serial_from_log(path: Path) -> str | None:
-    if path.suffix.upper() != ".LOG" or not path.exists():
-        return None
-    first_fragment = path.with_suffix(".000")
-    if first_fragment.is_file():
-        path = first_fragment
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for _ in range(32):
-                line = handle.readline()
-                if not line:
-                    break
-                if "]buoy " in line:
-                    candidate = line.split("]buoy ", maxsplit=1)[1].strip()
-                    if _looks_like_full_serial(candidate):
-                        return candidate
-                if "]board " in line:
-                    candidate = line.split("]board ", maxsplit=1)[1].strip()
-                    if _looks_like_full_serial(candidate):
-                        return candidate
-    except OSError:
-        return None
-    return None
-
-
-def _previous_outputs_by_instrument_id(
-    output_dir: Path, *, serial_map: dict[str, InstrumentName],
-) -> dict[str, Path]:
-    previous: dict[str, Path] = {}
-    for latest_path in output_dir.glob("*/manifests/latest.json"):
-        instrument_output_dir = latest_path.parent.parent
-        state = latest_source_state(instrument_output_dir)
-        if state is None:
-            continue
-        raw_sources = state.get("raw_sources", [])
-        if not raw_sources:
-            continue
-        key = _source_instrument_key(Path(raw_sources[0]["source_file"]), serial_map)
-        previous[key] = instrument_output_dir
-    return previous
-
-
-def _migrate_output_dir(previous_output_dir: Path | None, instrument_output_dir: Path) -> None:
-    if previous_output_dir is None or previous_output_dir == instrument_output_dir:
-        return
-    if not previous_output_dir.exists() or instrument_output_dir.exists():
-        return
-    instrument_output_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(previous_output_dir.as_posix(), instrument_output_dir.as_posix())
-
-
-def _selected_paths(paths: list[Path], kinds: set[str]) -> list[Path]:
-    return [path for path in paths if _kind_for_path(path) in kinds]
-
-
-def _kind_for_path(path: Path) -> str:
-    if is_fragment(path):
-        return "fragment"
-    suffix = path.suffix.upper()
-    if suffix == ".BIN":
-        return "bin"
-    if suffix == ".LOG":
-        return "log"
-    if suffix == ".MER":
-        return "mer"
-    raise ValueError(f"Unsupported input file type for the current normalization contract: {path}")
-
-
-def _has_kind(paths: list[Path], kind: str) -> bool:
-    return any(_kind_for_path(path) == kind for path in paths)
-
-
-def _count_kind(paths: list[Path], kind: str) -> int:
-    return sum(1 for path in paths if _kind_for_path(path) == kind)
-
-
-def _paths_from_sources(sources: list[dict[str, object]]) -> list[Path]:
-    return [Path(str(source.get("_source_path", source["source_file"]))) for source in sources]
-
-
-def _diff_sources(
-    previous_state: dict[str, object] | None,
-    current_state: dict[str, object],
-    kinds: set[str],
-    *,
-    instrument_id: str,
-    instrument_serial: str,
-    run_id: str | None,
-    decoder_state_changed: bool,
-) -> list[dict[str, object]]:
-    previous_sources = {
-        item["source_file"]: item
-        for item in (previous_state or {}).get("raw_sources", [])
-        if item["source_kind"] in kinds
-    }
-    current_sources = {
-        item["source_file"]: item
-        for item in current_state["raw_sources"]
-        if item["source_kind"] in kinds
-    }
-    rows: list[dict[str, object]] = []
-    for source_file in sorted(set(previous_sources) | set(current_sources)):
-        previous = previous_sources.get(source_file)
-        current = current_sources.get(source_file)
-        previous_exists = previous is not None
-        current_exists = current is not None
-        previous_size = int(previous["size_bytes"]) if previous is not None else 0
-        current_size = int(current["size_bytes"]) if current is not None else 0
-        previous_hash = str(previous["content_hash"]) if previous is not None else None
-        current_hash = str(current["content_hash"]) if current is not None else None
-        source = current or previous
-        assert source is not None
-        if not previous_exists:
-            change_kind = "new"
-        elif not current_exists:
-            change_kind = "removed"
-        elif previous_hash != current_hash:
-            change_kind = "changed"
-        else:
-            change_kind = "unchanged"
-        rows.append(
-            {
-                "source_file": Path(source_file).name,
-                "_source_path": source_file,
-                "source_kind": source["source_kind"],
-                "instrument_id": instrument_id,
-                "instrument_serial": instrument_serial,
-                "previous_exists": previous_exists,
-                "current_exists": current_exists,
-                "previous_size_bytes": previous_size,
-                "current_size_bytes": current_size,
-                "previous_hash": previous_hash,
-                "current_hash": current_hash,
-                "change_kind": change_kind,
-                "decoder_state_changed": bool(decoder_state_changed and source["source_kind"] == "bin"),
-                "run_id": run_id,
-            }
-        )
-    return rows
-
-
-def _select_diff_rows(
-    rows: list[dict[str, object]],
-    kinds: set[str],
-) -> dict[str, list[dict[str, object]]]:
-    selected = [row for row in rows if row["source_kind"] in kinds]
-    return {
-        "added": [row for row in selected if row["change_kind"] == "new"],
-        "removed": [row for row in selected if row["change_kind"] == "removed"],
-        "changed": [row for row in selected if row["change_kind"] == "changed"],
-    }
-
-
-def _existing_source_gained_fragment(
-    previous_state: dict[str, object], log_diff: dict[str, list[dict[str, object]]],
-) -> bool:
-    existing_terminals = {
-        source_key(Path(source["source_file"]))
-        for source in previous_state["raw_sources"] if source["source_kind"] in {"log", "bin"}
-    }
-    return any(
-        source_key(Path(row["_source_path"])) in existing_terminals
-        for row in log_diff["added"] if row["source_kind"] == "fragment"
-    )
-
-
-def _known_missing_fragments(
-    previous_state: dict[str, object] | None, current_state: dict[str, object],
-) -> dict[Path, list[Path]]:
-    """An unchanged terminal cannot replace a previously observed missing part."""
-    if previous_state is None:
-        return {}
-    previous_hashes = {item["source_file"]: item["content_hash"] for item in previous_state["raw_sources"]}
-    current_hashes = {item["source_file"]: item["content_hash"] for item in current_state["raw_sources"]}
-    expected: dict[str, set[str]] = {}
-    for group in previous_state.get("logical_log_sources", []):
-        terminal = group["source_file"]
-        if terminal is not None:
-            expected.setdefault(terminal, set()).update(group["parts"][:-1])
-    for issue in previous_state.get("incomplete_log_sources", []):
-        if issue.get("missing_parts"):
-            expected.setdefault(issue["source_file"], set()).update(issue["missing_parts"])
-    missing = {}
-    for terminal, parts in expected.items():
-        if terminal in current_hashes and current_hashes[terminal] == previous_hashes.get(terminal):
-            absent = sorted(Path(part) for part in parts if part not in current_hashes)
-            if absent:
-                missing[Path(terminal)] = absent
-    return missing
-
-
-def _source_problem(source: LogSource, missing_fragment_paths: dict[Path, list[Path]]) -> str | None:
-    if source.path in missing_fragment_paths:
-        names = ", ".join(part.name for part in missing_fragment_paths[source.path])
-        return f"Previously observed numbered fragments missing from unchanged terminal: {names}"
-    return source.problem
-
-
-def _determine_action(
-    *,
-    diff: dict[str, list[dict[str, object]]],
-    invalidate: bool,
-    force_rewrite: bool,
-) -> str:
-    if force_rewrite and (diff["added"] or diff["removed"] or diff["changed"] or invalidate):
-        return "rewrite"
-    if force_rewrite:
-        return "rewrite"
-    if invalidate:
-        return "rewrite"
-    if diff["removed"] or diff["changed"]:
-        return "rewrite"
-    if diff["added"]:
-        return "append"
-    return "noop"
-
-
-def _general_invalidation(
-    previous_state: dict[str, object] | None,
-    current_state: dict[str, object],
-) -> bool:
-    if previous_state is None:
-        return False
-    return (
-        previous_state.get("input_root") != current_state.get("input_root")
-        or previous_state.get("instrument_serial") != current_state.get("instrument_serial")
-        or previous_state.get("normalization_version") != current_state.get("normalization_version")
-        or bool(previous_state.get("run_failed"))
-    )
-
-
-def _decoder_state_invalidated(
-    previous_state: dict[str, object] | None,
-    current_state: dict[str, object],
-) -> bool:
-    if previous_state is None:
-        return False
-    if _bin_dependent(previous_state, current_state):
-        decoder_state = current_state.get("decoder_state")
-        if not isinstance(decoder_state, dict) or not decoder_state.get(
-            "decoder_environment_fingerprint"
-        ):
-            return True
-    return previous_state.get("decoder_state") != current_state.get("decoder_state")
-
-
-def _bin_dependent(
-    previous_state: dict[str, object] | None,
-    current_state: dict[str, object],
-) -> bool:
-    previous_has_bin = any(
-        item["source_kind"] == "bin"
-        for item in (previous_state or {}).get("raw_sources", [])
-    )
-    current_has_bin = any(item["source_kind"] == "bin" for item in current_state["raw_sources"])
-    return previous_has_bin or current_has_bin
-
-
-def _normalization_version() -> str:
-    package = sys.modules.get("mermaid_records")
-    version = getattr(package, "__version__", None)
-    if not isinstance(version, str):
-        raise RuntimeError("mermaid_records.__version__ is not available")
-    return version
-
-
-def _rewrite_paths(
-    action: str,
-    current_sources: list[Path],
-    diff: dict[str, list[dict[str, object]]],
-    kind: str,
-) -> list[Path]:
-    if action == "rewrite":
-        return _selected_paths(current_sources, {kind})
-    return _paths_from_sources([item for item in diff["added"] if item["source_kind"] == kind])
-
-
-def _accumulate_diff_metrics(metrics: RunMetrics, rows: list[dict[str, object]]) -> None:
+def _accumulate_diff_metrics(metrics: RunMetrics, rows: list[FileDiff]) -> None:
     metrics.raw_files_processed += len(rows)
     for row in rows:
         if row["change_kind"] == "new":
@@ -1530,10 +645,10 @@ def _accumulate_diff_metrics(metrics: RunMetrics, rows: list[dict[str, object]])
 def _accumulate_planned_log_metrics(metrics: RunMetrics, plan: PlannedInstrumentRun) -> None:
     selected = [
         path for kind in ("log", "bin", "fragment")
-        for path in _rewrite_paths(plan.summary.log_action, plan.current_sources, plan.log_diff, kind)
+        for path in plan.paths_to_process(kind)
     ]
     for source in group_log_sources(selected):
-        if _source_problem(source, plan.missing_fragment_paths):
+        if source_problem(source, plan.missing_fragment_paths):
             metrics.incomplete_log_sources += 1
         elif source.path.suffix.upper() == ".BIN":
             if any(part.stat().st_size for part in source.parts):
@@ -1663,7 +778,7 @@ def _dry_run_instrument_payload(plan: PlannedInstrumentRun) -> dict[str, object]
                     {"source_file": source.path.as_posix(), "error": problem,
                      "parts": [part.as_posix() for part in source.parts]}
                     for source in group_log_sources(plan.current_sources)
-                    if (problem := _source_problem(source, plan.missing_fragment_paths))
+                    if (problem := source_problem(source, plan.missing_fragment_paths))
                 ],
             },
             "mer": {
@@ -1676,7 +791,7 @@ def _dry_run_instrument_payload(plan: PlannedInstrumentRun) -> dict[str, object]
 
 
 def _changed_file_rows(
-    rows: list[dict[str, object]],
+    rows: list[FileDiff],
     kinds: set[str],
 ) -> list[dict[str, object]]:
     return [
@@ -1687,7 +802,7 @@ def _changed_file_rows(
 
 
 def _decoder_invalidated_rows(
-    rows: list[dict[str, object]],
+    rows: list[FileDiff],
     kinds: set[str],
 ) -> list[dict[str, object]]:
     return [
@@ -1699,11 +814,11 @@ def _decoder_invalidated_rows(
     ]
 
 
-def _public_diff_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+def _public_diff_rows(rows: list[FileDiff]) -> list[dict[str, object]]:
     return [_public_diff_row(row) for row in rows]
 
 
-def _public_diff_row(row: dict[str, object]) -> dict[str, object]:
+def _public_diff_row(row: FileDiff) -> dict[str, object]:
     return {key: value for key, value in row.items() if key != "_source_path"}
 
 

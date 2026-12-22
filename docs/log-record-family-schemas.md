@@ -5,7 +5,9 @@ This is a developer-facing reference for LOG-derived JSONL families emitted by
 `log_gps_records.jsonl`; pipeline outputs normally include the instrument serial
 before `.jsonl`, for example `log_gps_records.467.174-T-0100.jsonl`.
 
-The source of truth is `src/mermaid_records/normalize_log.py`.
+The source of truth is `src/mermaid_records/parse_log.py` for parsing and
+episode boundaries, and `src/mermaid_records/normalize_log.py` for routing
+and emitted fields.
 This document is a generated/audited companion to that source: update it
 whenever LOG family filenames, emitted fields, grouping behavior, classifier
 hit rules, or exclusivity behavior change. The documented `Hits:` examples are
@@ -35,7 +37,7 @@ native text or the decoded text of the fully assembled BIN. A fragment
 boundary may occur inside a line or a grouped episode. The boundary adds no
 separator and has no record-level meaning. Incomplete sources are quarantined
 in stateful runs and rejected in stateless runs, as described in
-[the normalization manifest documentation](normalization_manifest.md).
+[the normalization manifest documentation](normalization-manifest.md).
 
 ## Shared LOG Parsing Contract
 

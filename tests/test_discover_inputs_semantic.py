@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from mermaid_records.discovery import iter_server_mer
+from mermaid_records.discover_inputs import iter_server_mer
 
 
 def test_iter_server_mer_is_mer_alias(tmp_path: Path) -> None:

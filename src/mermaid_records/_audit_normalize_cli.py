@@ -17,11 +17,10 @@ import sys
 import time
 from typing import Literal
 
-from .normalize_pipeline import instrument_has_bin_inputs
-from .discovery import iter_raw_inputs
-from .log_sources import is_fragment
+from .discover_inputs import instrument_has_bin_inputs, iter_raw_inputs
+from .assemble_log_sources import is_fragment
 
-from .format_datetime import format_utc_datetime
+from .format_datetime import format_utc_datetime, utc_now
 
 
 INPUT_ROOT_MODE = "input_root"
@@ -781,7 +780,7 @@ def execute_run_spec(spec: RunSpec) -> RunResult:
     spec.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     if spec.availability_issue is not None:
-        completed_at = _iso_now()
+        completed_at = utc_now()
         return RunResult(
             run_id=spec.run_id,
             slug=spec.slug,
@@ -863,7 +862,7 @@ def execute_run_spec(spec: RunSpec) -> RunResult:
             if omission:
                 status = "unexpected_failure"
                 summary = omission
-        completed_at = _iso_now()
+        completed_at = utc_now()
         return RunResult(
             run_id=spec.run_id,
             slug=spec.slug,
@@ -881,7 +880,7 @@ def execute_run_spec(spec: RunSpec) -> RunResult:
         )
     except Exception as exc:  # pragma: no cover - exercised via tests with fake executables
         duration_s = time.perf_counter() - started_perf
-        completed_at = _iso_now()
+        completed_at = utc_now()
         stderr_path.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
         return RunResult(
             run_id=spec.run_id,
@@ -953,7 +952,7 @@ def summarize_results(
         and result.get("dry_run") is False
     ]
     summary = {
-        "generated_at": _iso_now(),
+        "generated_at": utc_now(),
         "input_root": input_root.as_posix(),
         "output_root": output_root.as_posix(),
         "audit_root": audit_root.as_posix(),
@@ -1191,10 +1190,6 @@ def _path_from_env(name: str) -> Path | None:
 
     value = os.environ.get(name)
     return Path(value).expanduser().resolve() if value else None
-
-
-def _iso_now() -> str:
-    return format_utc_datetime(datetime.now(timezone.utc))
 
 
 def _iso_from_epoch(epoch_seconds: float) -> str:
