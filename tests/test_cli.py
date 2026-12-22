@@ -125,7 +125,6 @@ def test_normalize_cli_writes_log_and_mer_jsonl_outputs(tmp_path: Path, capsys) 
     assert "Ordinary LOG lines" in captured.out
     assert "Difference" in captured.out
     assert _record_path(output_dir / "467.174-T-0100", "log_unclassified_records.jsonl").exists()
-    assert not _record_path(output_dir / "467.174-T-0100", "log_operational_records.jsonl").exists()
     assert _record_path(output_dir / "467.174-T-0100", "mer_environment_records.jsonl").exists()
     assert not (output_dir / "467.174-T-0100" / "preflight_status.json").exists()
 
@@ -157,7 +156,6 @@ def test_normalize_cli_accepts_comma_and_space_separated_input_files(tmp_path: P
     assert "mode: stateless" in captured.out
     assert "raw files processed: 3" in captured.out
     assert _record_path(output_dir / "467.174-T-0100", "log_unclassified_records.jsonl").exists()
-    assert not _record_path(output_dir / "467.174-T-0100", "log_operational_records.jsonl").exists()
 
 
 def test_normalize_cli_warns_when_input_root_has_no_expected_sources(
@@ -798,7 +796,6 @@ def test_bin_free_runs_do_not_require_decoder_env_or_args(
     assert "NORMALIZATION SUMMARY" in captured.out
     assert "bin files decoded=0" in captured.out
     assert _record_path(output_dir / "467.174-T-0100", "log_unclassified_records.jsonl").exists()
-    assert not _record_path(output_dir / "467.174-T-0100", "log_operational_records.jsonl").exists()
 
 
 def test_bin_runs_require_decoder_python_when_unresolved(

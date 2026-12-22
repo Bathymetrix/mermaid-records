@@ -112,7 +112,6 @@ def test_write_log_jsonl_families_preserves_unclassified_records(
     iridium_records = _read_jsonl(output_dir / "log_iridium_records.jsonl")
     unclassified_records = _read_jsonl(output_dir / "log_unclassified_records.jsonl")
 
-    assert not (output_dir / "log_operational_records.jsonl").exists()
     assert acquisition_records == []
     assert ascent_request_records == []
     assert gps_records == []
@@ -445,7 +444,6 @@ def test_write_log_jsonl_families_routes_pressure_rows_out_of_unclassified(
     assert summary.battery_records == 1
     assert summary.iridium_records == 1
     assert summary.unclassified_records == 0
-    assert not (output_dir / "log_operational_records.jsonl").exists()
     assert {
         (record["source_file"], record["message"])
         for record in pressure_temperature_records
@@ -572,7 +570,7 @@ def test_write_log_jsonl_families_classifies_legacy_pump_and_outflow_lines(
     _assert_log_source_line_assignments_exact_once(output_dir)
 
 
-def test_write_log_jsonl_families_preserves_old_measurement_population_accounting(
+def test_write_log_jsonl_families_separates_literal_telemetry_from_control_messages(
     tmp_path: Path,
 ) -> None:
     log_path = tmp_path / "06_routing.LOG"
