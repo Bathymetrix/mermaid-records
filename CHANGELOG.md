@@ -34,6 +34,7 @@ All notable changes from this point forward should be recorded here.
 
 ### Release preparation
 
+- Advanced the package version to `2.1.0-rc6`.
 - Advanced the package version to `2.1.0-rc5`.
 - Advanced the package version to `2.1.0-rc4`.
 - Advanced the package version to `2.1.0-rc3`.
@@ -41,6 +42,14 @@ All notable changes from this point forward should be recorded here.
 
 ### Fixed
 
+- Reconstruct manufacturer-numbered LOG and BIN fragments before parsing or
+  decoding, preserve ordered physical-file provenance, and include fragment
+  changes in incremental normalization and audits.
+- Quarantine incomplete fragment groups and nonempty BINs with no decoder
+  output in stateful runs, reject them in stateless runs, and retry unresolved
+  stateful source omissions. Report empty BINs separately.
+- Preserve the unaffected record family and existing run history during
+  ordinary incremental family rewrites.
 - Preserve delimiter-looking bytes inside length-framed MER DATA payloads;
   quarantine ambiguous format-less payloads instead of truncating them.
 - Preserve repeated complete MER metadata sections and record a stateful-run

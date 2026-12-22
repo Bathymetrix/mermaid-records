@@ -8,6 +8,7 @@ import argparse
 import base64
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -16,6 +17,8 @@ from typing import Any
 
 from .format_datetime import format_source_datetime
 from .format_record_filenames import record_family_name
+from .log_sources import fragments_in_directory
+from .manifest import latest_source_state
 
 
 BATTERY_PATTERN = re.compile(r"battery\s+(-?\d+)mV,\s*(-?\d+)uA", re.IGNORECASE)
@@ -257,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
     )
     report = audit_rows(samples, inventory)
+    report["findings"].extend(audit_log_source_completeness(records_root))
+    report["release_blocking"] = bool(report["findings"])
+    report["confidence"] = _confidence_label(report["findings"], len(samples))
     report["records_root"] = records_root.as_posix()
     report["seed"] = args.seed
     report["sample_per_family"] = args.sample_per_family
@@ -265,6 +271,57 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(_format_console_summary(report))
     return 0 if not report["release_blocking"] else 1
+
+
+def audit_log_source_completeness(records_root: Path) -> list[dict[str, Any]]:
+    """Check stateful source inventory and quarantine even when no rows exist."""
+    findings = []
+    directory_fragments: dict[Path, dict[str, list[Path]]] = {}
+    for instrument_dir in _iter_instrument_dirs(records_root):
+        state = latest_source_state(instrument_dir)
+        if state is None:
+            continue
+
+        def finding(path: str, error: str) -> None:
+            findings.append({
+                "path": path,
+                "family": "log_source_inventory",
+                "instrument_dir": instrument_dir.name,
+                "sample_line_num": None,
+                "row_detail": {"source_file": Path(path).name},
+                "issues": [error],
+            })
+
+        for issue in state.get("incomplete_log_sources", []):
+            finding(issue["source_file"], issue["error"])
+        if state.get("run_failed"):
+            finding(instrument_dir.as_posix(), "Latest stateful normalization run failed")
+
+        raw_sources = state.get("raw_sources", [])
+        inventory = {Path(source["source_file"]) for source in raw_sources}
+        for source in raw_sources:
+            path = Path(source["source_file"])
+            if source["source_kind"] == "fragment" and path.parent.is_dir():
+                if not path.is_file():
+                    finding(path.as_posix(), "Previously inventoried numbered fragment is missing")
+                else:
+                    try:
+                        with path.open("rb") as handle:
+                            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                    except OSError as exc:
+                        finding(path.as_posix(), f"Cannot read numbered fragment: {exc}")
+                    else:
+                        if digest != source["content_hash"]:
+                            finding(path.as_posix(), "Numbered fragment hash differs from source state")
+            if source["source_kind"] not in {"bin", "log"} or not path.is_file():
+                continue
+            if path.parent not in directory_fragments:
+                directory_fragments[path.parent] = fragments_in_directory(path.parent)
+            missing = set(directory_fragments[path.parent].get(path.stem.casefold(), [])) - inventory
+            if missing:
+                finding(path.as_posix(), "Numbered fragments absent from source state: "
+                        + ", ".join(part.name for part in sorted(missing)))
+    return findings
 
 
 def _iter_instrument_dirs(records_root: Path) -> list[Path]:
@@ -621,8 +678,11 @@ def _format_console_summary(report: dict[str, Any]) -> str:
     if report["findings"]:
         lines.append("Findings:")
         for finding in report["findings"]:
+            location = finding["path"]
+            if finding["sample_line_num"] is not None:
+                location += f":{finding['sample_line_num']}"
             lines.append(
-                f"- {finding['family']} {finding['path']}:{finding['sample_line_num']} "
+                f"- {finding['family']} {location} "
                 + "; ".join(finding["issues"])
             )
     else:

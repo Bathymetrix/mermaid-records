@@ -19,6 +19,24 @@ is not exposed as record provenance. Every row also has `source_sha256` and
 content-addressed `source_id` (`sha256:<digest>`) for that raw input, which
 distinguishes same-basename sources without exposing a local path.
 
+For a manufacturer-split source, `source_file` identifies the original
+terminal `.LOG` or `.BIN`. The bytes of each numbered sibling in the same
+directory, starting at `.000`, are concatenated in order, followed by the
+terminal file. `source_sha256` hashes this complete raw byte stream and
+`source_id` remains `sha256:<source_sha256>`. Every row from a split source
+also includes `source_parts`, an ordered array of objects with `source_file`
+(physical basename), `source_sha256` (SHA-256 of that physical file), and
+`size_bytes`. The terminal is the final element. The ordered array preserves
+the identity of the physical partition even if two partitions yield identical
+concatenated bytes. Ordinary unsplit rows omit `source_parts`.
+
+All LOG line numbers and grouped episode indices refer to the fully assembled
+native text or the decoded text of the fully assembled BIN. A fragment
+boundary may occur inside a line or a grouped episode. The boundary adds no
+separator and has no record-level meaning. Incomplete sources are quarantined
+in stateful runs and rejected in stateless runs, as described in
+[the normalization manifest documentation](normalization_manifest.md).
+
 ## Shared LOG Parsing Contract
 
 Single-line tagged-family classification starts only after a raw line parses as

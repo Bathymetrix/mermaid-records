@@ -19,11 +19,17 @@ LOG-family `source_file` values record the authoritative input basename:
 the native `.LOG` basename for LOG-only inputs and the `.BIN` basename for
 BIN-derived content.
 
+Numbered siblings (`.000`, `.001`, ...) in the same directory as an
+authoritative `.LOG` or `.BIN` are byte fragments of that logical source.
+Normalization assembles them in numerical order followed by the terminal file
+in temporary storage. The original files remain untouched. Fragmented sources
+retain their terminal basename and ordered constituent provenance in each row.
+
 ## Current contract
 
 The release-facing contract is intentionally narrow:
 
-- supported raw inputs are `BIN`, `LOG`, and `MER`
+- supported raw inputs are `BIN`, `LOG`, and `MER`, including numbered LOG/BIN fragments
 - the installed CLI surface is `mermaid-records normalize`
 - the package-root Python API is metadata-only (`mermaid_records.__version__`, authorship, and license metadata)
 - normalized JSONL outputs are the primary supported output

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from . import __version__
 from .format_datetime import format_utc_datetime
 from .format_record_filenames import is_canonical_record_filename, validate_instrument_serial
+from .log_sources import group_log_sources, is_fragment
 
 if TYPE_CHECKING:
     from .bin2log import Bin2LogConfig
@@ -103,6 +104,7 @@ def finalize_instrument_run(
     skipped_log_files: list[dict[str, object]] | None = None,
     malformed_mer_blocks: list[dict[str, object]] | None = None,
     skipped_mer_files: list[dict[str, object]] | None = None,
+    incomplete_log_sources: list[dict[str, object]] | None = None,
 ) -> None:
     """Write per-instrument manifests for a completed or failed run."""
 
@@ -110,6 +112,10 @@ def finalize_instrument_run(
     manifests_root = Path(context["manifests_root"])
     instrument_output_dir = Path(context["instrument_output_dir"])
     source_state = context["source_state"]
+    if incomplete_log_sources:
+        source_state["incomplete_log_sources"] = incomplete_log_sources
+    if error is not None:
+        source_state["run_failed"] = True
     instrument_serial = validate_instrument_serial(str(context["instrument_serial"]))
     run_json = {
         "run_id": context["run_id"],
@@ -120,7 +126,7 @@ def finalize_instrument_run(
         "output_root": instrument_output_dir.as_posix(),
         "normalization_version": source_state["normalization_version"],
         "preflight_mode": preflight_mode,
-        "status": _run_status(instrument_output_dir, error),
+        "status": "partial" if error is None and incomplete_log_sources else _run_status(instrument_output_dir, error),
     }
     outputs_json = build_outputs_manifest(instrument_output_dir)
 
@@ -215,11 +221,20 @@ def build_source_state(
         }
         for path in sorted(raw_source_paths)
     ]
+    logical_log_sources = [
+        {
+            "source_file": source.terminal.as_posix() if source.terminal is not None else None,
+            "parts": [part.as_posix() for part in source.parts],
+        }
+        for source in group_log_sources(raw_source_paths)
+        if source.fragments
+    ]
     return {
         "input_root": input_root.as_posix(),
         "instrument_serial": serial,
         "normalization_version": normalization_version,
         "raw_sources": raw_sources,
+        "logical_log_sources": logical_log_sources,
         "decoder_state": _decoder_state(config),
     }
 
@@ -395,6 +410,8 @@ def _run_status(instrument_output_dir: Path, error: BaseException | None) -> str
 
 
 def _source_kind(path: Path) -> str:
+    if is_fragment(path):
+        return "fragment"
     suffix = path.suffix.upper()
     if suffix == ".BIN":
         return "bin"

@@ -20,9 +20,19 @@ Exactly one of these must be supplied:
 - `--input-file <PATH ...>`
   - selects `stateless` mode
   - accepts repeated uses plus comma-separated or space-separated file lists
-  - normalizes only the explicitly listed raw files
+  - normalizes only the explicitly listed logical sources, automatically including the numbered siblings of a selected LOG or BIN terminal
 
-Supported raw input types are `BIN`, `LOG`, and `MER`.
+Supported raw input types are `BIN`, `LOG`, and `MER`, including three-digit
+numbered fragments of LOG and BIN sources (for example, `.000` and `.001`).
+Fragments belong to a terminal file in the same directory. A stateless run
+that explicitly lists fragments must also select their terminal.
+
+Stateful runs report and quarantine incomplete LOG/BIN sources, retain
+records from other sources, and mark the instrument run `partial`. Stateless
+runs fail on incomplete sources. A nonempty BIN with no nonempty decoder LOG
+is treated as incomplete. A zero-byte logical BIN produces no records and is
+reported separately as an empty BIN. Dry runs report detectable fragment
+sequence problems without decoding inputs.
 
 ### Single-instrument stateful selection
 

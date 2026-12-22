@@ -301,6 +301,7 @@ def write_log_jsonl_families(
     instrument_id: str | None = None,
     instrument_serial: str | None = None,
     authoritative_source_files: Mapping[Path, Path] | None = None,
+    authoritative_source_provenance: Mapping[Path, Mapping[str, object]] | None = None,
     run_id: str | None = None,
     fail_on_malformed: bool = False,
     malformed_log_lines: list[dict[str, object]] | None = None,
@@ -311,6 +312,7 @@ def write_log_jsonl_families(
     ``log_paths`` identifies the LOG content to read. An optional authoritative
     source mapping keeps emitted provenance tied to an original BIN when the
     readable LOG is a temporary decoder artifact.
+    Precomputed provenance can describe an assembled multi-part raw source.
     """
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -371,6 +373,7 @@ def write_log_jsonl_families(
                 authoritative_source
             )
             path_instrument_serial = output_instrument_serial
+            provenance = (authoritative_source_provenance or {}).get(path, {})
 
             def _record_malformed_line(
                 line_number: int,
@@ -416,6 +419,7 @@ def write_log_jsonl_families(
                             assignment.record,
                             path_instrument_serial,
                         )
+                        record.update(provenance)
                         _write_jsonl_line(handles[assignment.family], record)
                         _record_source_line_assignments(
                             assignment_counts,
@@ -493,6 +497,7 @@ def write_log_jsonl_families(
                         episode_record,
                         path_instrument_serial,
                     )
+                    episode_record.update(provenance)
                     if item.family == "parameter":
                         _write_jsonl_line(handles["parameter"], episode_record)
                         parameter_count += 1

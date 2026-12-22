@@ -513,6 +513,11 @@ without `stanford_psd_processing`, while all parameter lines are preserved in
 - `normalization_version`
 - `raw_sources`
   - each row contains `source_file`, `source_kind`, `size_bytes`, and `content_hash`
+  - numbered physical LOG/BIN fragments have `source_kind` equal to `fragment`
+- `logical_log_sources`
+  - fragmented logical sources with their terminal `source_file` and ordered physical `parts`; orphan groups have a null terminal
+- `incomplete_log_sources` (present when applicable)
+  - unresolved LOG/BIN completeness issues, including missing parts or decoder omissions, requiring a LOG-family retry
 - `decoder_state`
   - `null` when no BIN-dependent decoder state applies
   - otherwise contains `decoder_python`, `decoder_python_version`, `decoder_script`, `decoder_script_hash`, `preflight_mode`, `database_bundle_hash`, `database_files`, `decoder_git_commit`, and `decoder_environment_fingerprint`
@@ -547,6 +552,7 @@ This file is strictly file-level. It does not store append/rewrite/noop decision
 `manifests/runs/<run_id>/skipped_log_files.jsonl`
 
 - one row per skipped LOG file recorded during a stateful run, including `instrument_id` and `instrument_serial`
+- incomplete LOG/BIN logical sources also record ordered physical `parts` and previously observed `missing_parts` when applicable, and mark the instrument run `partial`
 
 `manifests/runs/<run_id>/malformed_mer_blocks.jsonl`
 

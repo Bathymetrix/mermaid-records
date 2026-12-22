@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +15,7 @@ from typing import Literal
 from typing import Iterator
 
 from .format_datetime import format_utc_datetime
+from .log_sources import LogSource, sibling_fragments
 
 type BinDecodePreflightMode = Literal["strict", "cached"]
 
@@ -197,7 +197,7 @@ def iter_decoded_log_lines(path: Path, *, config: Bin2LogConfig) -> Iterator[str
 
     The adapter therefore:
 
-    - copies the requested `.BIN` into a temporary working directory
+    - assembles the requested `.BIN` and any numbered siblings in a temporary directory
     - invokes only the actual BIN->LOG decode step for one copied BIN
     - reads emitted `.LOG` artifact(s)
     - leaves the original source `.BIN` untouched
@@ -206,7 +206,7 @@ def iter_decoded_log_lines(path: Path, *, config: Bin2LogConfig) -> Iterator[str
     _validate_inputs(path, config)
 
     with _decoded_log_workspace(path, config) as workdir:
-        log_paths = sorted(workdir.glob("*.LOG"))
+        log_paths = sorted(path for path in workdir.glob("*.LOG") if path.stat().st_size)
         if not log_paths:
             raise Bin2LogError(
                 f"External decoder did not emit any .LOG files for {path}."
@@ -247,11 +247,18 @@ class _DecodedLogWorkspace:
         self.workdir: Path | None = None
 
     def __enter__(self) -> Path:
+        source = LogSource(self._path, tuple(sibling_fragments(self._path)))
+        if source.problem:
+            raise Bin2LogError(f"Incomplete BIN source {self._path}: {source.problem}")
         self._tmpdir = tempfile.TemporaryDirectory(prefix="mermaid-bin2log-")
         self.workdir = Path(self._tmpdir.name)
         bin_copy = self.workdir / self._path.name
-        shutil.copy2(self._path, bin_copy)
-        _run_log_decoder(self.workdir, self._config)
+        try:
+            source.assemble(bin_copy)
+            _run_log_decoder(self.workdir, self._config)
+        except BaseException:
+            self._tmpdir.cleanup()
+            raise
         return self.workdir
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:

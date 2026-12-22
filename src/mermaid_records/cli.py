@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-i",
         "--input-root",
         type=Path,
-        help="Root directory containing BIN, LOG, and/or MER inputs.",
+        help="Root directory containing BIN, LOG, and/or MER inputs and numbered LOG/BIN fragments.",
     )
     input_group.add_argument(
         "--input-file",
@@ -340,6 +340,8 @@ def _format_dry_run(payload: dict[str, object]) -> str:
                 lines.append("    decoder-invalidated:")
                 for row in family["decoder_invalidated"]:
                     lines.append(f"      - {_format_diff_row(row)}")
+            for issue in family.get("incomplete_sources", []):
+                lines.append(f"    incomplete source: {issue['source_file']} ({issue['error']})")
     return "\n".join(lines)
 
 
@@ -389,6 +391,7 @@ def _format_run_summary(
         lines.append(
             "  issues: "
             "malformed log lines=not evaluated skipped log files=not evaluated "
+            f"incomplete log/bin sources={metrics.incomplete_log_sources} "
             "malformed mer blocks=not evaluated skipped mer files=not evaluated"
         )
     else:
@@ -403,6 +406,7 @@ def _format_run_summary(
             "  issues: "
             f"malformed log lines={metrics.malformed_log_lines} "
             f"skipped log files={metrics.skipped_log_files} "
+            f"incomplete log/bin sources={metrics.incomplete_log_sources} "
             f"malformed mer blocks={metrics.malformed_mer_blocks} "
             f"skipped mer files={metrics.skipped_mer_files}"
         )
@@ -410,6 +414,7 @@ def _format_run_summary(
     lines.append(
         "  decode: "
         f"bin files decoded={metrics.bin_files_decoded} "
+        f"empty bin files={metrics.empty_bin_files} "
         f"preflight mode={metrics.preflight_mode or 'n/a'}"
     )
     if not isinstance(summary, DryRunSummary):
@@ -487,7 +492,7 @@ def _format_per_instrument_outputs(
             (
                 f"        {Path(item.output_dir).name}: "
                 f"log_family={item.log_action} mer_family={item.mer_action} | "
-                f"sources bin={item.bin_count} log={item.log_count} mer={item.mer_count}"
+                f"sources bin={item.bin_count} log={item.log_count} mer={item.mer_count} fragments={item.fragment_count}"
             )
             for item in summary.processed_instruments
         ]
@@ -500,6 +505,7 @@ def _format_per_instrument_outputs(
             f"sources "
             f"bin={sum(1 for row in item['families']['log']['file_diffs'] if row['source_kind'] == 'bin')} "
             f"log={sum(1 for row in item['families']['log']['file_diffs'] if row['source_kind'] == 'log')} "
+            f"fragments={sum(1 for row in item['families']['log']['file_diffs'] if row['source_kind'] == 'fragment')} "
             f"mer={sum(1 for row in item['families']['mer']['file_diffs'] if row['source_kind'] == 'mer')}"
         )
         for item in summary.instruments

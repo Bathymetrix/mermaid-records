@@ -11,6 +11,7 @@ RAW_PATTERNS = {
     "bin": "*.BIN",
     "log": "*.LOG",
     "mer": "*.MER",
+    "fragment": "*.[0-9][0-9][0-9]",
 }
 
 
@@ -41,10 +42,10 @@ def iter_server_mer(root: Path) -> Iterator[Path]:
 def iter_raw_inputs(
     root: Path,
     *,
-    kinds: tuple[str, ...] = ("bin", "log", "mer"),
+    kinds: tuple[str, ...] = ("bin", "log", "mer", "fragment"),
     sort: bool = False,
 ) -> Iterator[Path]:
-    """Recursively yield selected artifact files under root."""
+    """Recursively yield selected physical artifacts, including numbered fragments."""
 
     _validate_root(root)
     patterns = [RAW_PATTERNS[kind] for kind in kinds]
@@ -69,4 +70,4 @@ def _iter_matches(root: Path, patterns: list[str]) -> Iterator[Path]:
     """Yield all recursive matches for the given glob patterns."""
 
     for pattern in patterns:
-        yield from root.rglob(pattern)
+        yield from (path for path in root.rglob(pattern) if path.is_file())

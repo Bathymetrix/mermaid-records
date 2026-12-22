@@ -18,11 +18,12 @@ import time
 from typing import Literal
 
 from .normalize_pipeline import instrument_has_bin_inputs
+from .discovery import iter_raw_inputs
+from .log_sources import is_fragment
 
 from .format_datetime import format_utc_datetime
 
 
-RAW_SUFFIXES = {".BIN", ".LOG", ".MER"}
 INPUT_ROOT_MODE = "input_root"
 INPUT_FILE_MODE = "input_file"
 
@@ -49,6 +50,7 @@ class DiscoveredInputs:
             "bin_files": len(self.bin_files),
             "log_files": len(self.log_files),
             "mer_files": len(self.mer_files),
+            "fragment_files": sum(is_fragment(path) for path in self.raw_files),
         }
 
 
@@ -341,13 +343,7 @@ def run_audit(
 def discover_inputs(input_root: Path) -> DiscoveredInputs:
     """Find raw inputs relevant to the normalize command."""
 
-    raw_files = tuple(
-        sorted(
-            path.resolve()
-            for path in input_root.rglob("*")
-            if path.is_file() and path.suffix.upper() in RAW_SUFFIXES
-        )
-    )
+    raw_files = tuple(sorted(path.resolve() for path in iter_raw_inputs(input_root)))
     bin_files = tuple(path for path in raw_files if path.suffix.upper() == ".BIN")
     log_files = tuple(path for path in raw_files if path.suffix.upper() == ".LOG")
     mer_files = tuple(path for path in raw_files if path.suffix.upper() == ".MER")
@@ -860,6 +856,13 @@ def execute_run_spec(spec: RunSpec) -> RunResult:
         stderr_path.write_text(completed.stderr, encoding="utf-8")
         duration_s = time.perf_counter() - started_perf
         status = classify_result(spec, completed.returncode)
+        summary = summarize_completed_run(spec, completed.returncode, completed.stdout, completed.stderr)
+        if status == "success" and not spec.dry_run:
+            omission = next((line for line in completed.stderr.splitlines()
+                             if line.startswith("WARNING: Incomplete LOG/BIN source ")), None)
+            if omission:
+                status = "unexpected_failure"
+                summary = omission
         completed_at = _iso_now()
         return RunResult(
             run_id=spec.run_id,
@@ -874,7 +877,7 @@ def execute_run_spec(spec: RunSpec) -> RunResult:
             stdout_preview=preview_text(completed.stdout),
             stderr_preview=preview_text(completed.stderr),
             exception=None,
-            summary=summarize_completed_run(spec, completed.returncode, completed.stdout, completed.stderr),
+            summary=summary,
         )
     except Exception as exc:  # pragma: no cover - exercised via tests with fake executables
         duration_s = time.perf_counter() - started_perf

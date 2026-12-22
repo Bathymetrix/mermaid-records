@@ -1,0 +1,64 @@
+0) Allow offline decoder ; failback to saved databases
+
+1) Make decoder fail more gracefully (don't print every single BIN that failed).
+
+[geo_mac] /Users/jdsimon/programs/mermaid-records (* main)
+$ mermaid-records normalize -f -i ~/mermaid/server_everyone -o ~/mermaid/records/
+Starting normalization
+Discovering inputs under /Users/jdsimon/mermaid/server_everyone
+Processing instrument R0001
+Normalizing LOG for instrument R0001
+Running BIN decode for instrument R0001
+Writing manifests for instrument R0001
+Traceback (most recent call last):
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/normalize_pipeline.py", line 638, in _execute_log_family
+    prepare_decode_workspace(workdir, config=decode_config, refresh_database=True)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/bin2log.py", line 165, in prepare_decode_workspace
+    _handle_database_update_result(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        config,
+        ^^^^^^^
+        stdout=result.stdout,
+        ^^^^^^^^^^^^^^^^^^^^^
+        stderr=result.stderr,
+        ^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/bin2log.py", line 329, in _handle_database_update_result
+    raise Bin2LogError(
+        f"External decoder database update failed: {problem_detail}"
+    )
+mermaid_records.bin2log.Bin2LogError: External decoder database update failed: Exception: "HTTPConnectionPool(host='mermaid.osean.fr', port=80): Max retries exceeded with url: /databases/Databases.json (Caused by NameResolutionError("<urllib3.connection.HTTPConnection object at 0x11bde6860>: Failed to resolve 'mermaid.osean.fr' ([Errno 8] nodename nor servname provided, or not known)"))" detected when get Databases.json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/jdsimon/programs/mermaid-records/.venv/bin/mermaid-records", line 6, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/cli.py", line 116, in main
+    return handler(args)
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/cli.py", line 160, in _handle_normalize
+    summary = run_normalization_pipeline(
+        args.input_root,
+    ...<5 lines>...
+        progress=_cli_progress,
+    )
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/normalize_pipeline.py", line 155, in run_normalization_pipeline
+    return _run_stateful(
+        input_root=input_root,
+    ...<4 lines>...
+        progress=progress,
+    )
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/normalize_pipeline.py", line 339, in _run_stateful
+    log_summary = _execute_log_family(
+        instrument_output_dir=plan.instrument_output_dir,
+    ...<9 lines>...
+        skipped_log_files=skipped_log_files,
+    )
+  File "/Users/jdsimon/programs/mermaid-records/src/mermaid_records/normalize_pipeline.py", line 642, in _execute_log_family
+    raise ValueError(
+        f"Error while decoding BIN source(s) {paths_text}: {exc}"
+    ) from exc
+ValueError: Error while decoding BIN source(s) ...

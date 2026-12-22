@@ -40,6 +40,79 @@ Each `files` entry has:
 The Git, command, timestamp, input-root, and package-version fields are useful
 provenance but do not participate in `snapshot_id`.
 
+## Stateful physical and logical source inventories
+
+Instrument-level `manifests/runs/<run_id>/source_state.json` retains one
+`raw_sources` row per authoritative physical file, including numbered
+fragments with `source_kind: "fragment"`. Each row has the original path,
+physical byte size and physical SHA-256 (`content_hash`). The new
+`logical_log_sources` array records each fragmented source's `source_file`
+(terminal path, or null for an orphan) and `parts` (ordered original paths,
+terminal last when present). Together these fields associate each constituent
+hash with its logical source and assembly order. Shadowed LOGs and their local
+fragments are excluded when an authoritative BIN exists.
+
+File diffs and prune records remain physical and include fragment changes.
+Adding a fragment to a previously known terminal, modifying or removing one,
+or repairing an incomplete source requires a LOG-family rewrite. A wholly new
+complete group may be appended. The state-level package version invalidates
+pre-fix snapshots so an ordinary stateful rerun rebuilds affected outputs.
+The existing BIN decoder environment fingerprint requirement still applies.
+
+Numbered fragments must start at `.000`, be contiguous, and have a terminal
+in the same directory. If a previously observed part disappears while its
+terminal is byte-identical, the group remains incomplete even when the
+remaining sequence appears contiguous. A changed terminal is evaluated
+against its currently observed siblings. The filename convention alone cannot
+establish whether an unobserved trailing part, or every unobserved numbered
+part, is missing on a first encounter.
+
+Incomplete groups and nonempty BINs that emit no nonempty LOG are recorded in
+`skipped_log_files.jsonl` and in `source_state.json` under
+`incomplete_log_sources`. These entries contain a source path, `parts`, an
+error, and `missing_parts` when previously observed constituents are absent.
+The instrument's run status is `partial`. Subsequent stateful runs retry the
+LOG family while incomplete sources remain, so a decoder omission or late
+fragment cannot be permanently accepted as a no-op. Other valid sources
+continue to produce records. Stateless runs reject these incomplete sources.
+A wholly empty BIN is permitted and counted separately. A BIN whose terminal
+is empty but whose numbered constituents contain data is decoded normally.
+
+The normalized-output audit examines latest stateful completeness diagnostics
+and checks existing terminal files for numbered siblings absent from their
+saved inventory, including pre-fix inventories. It also checks the saved
+physical hashes and presence of fragments when their original directories are
+available. This complements its sampled record checks. The CLI matrix audit inventories physical fragments and flags
+successful-exit runs with incomplete-source warnings as audit failures.
+
+### Historical fragment regression evidence
+
+The December 18, 2026 read-only source audit found 418 preceding numbered
+fragments belonging to 147 native LOG and nine BIN sources. The November 4,
+2026 records snapshot had normalized the terminal text LOGs alone and emitted
+no records from the nine fragmented BINs. Joining the sources recovered
+891,345 native LOG lines and 545,798 decoder LOG lines. The updated source
+inventory audit identified all 156 omitted fragment groups in that snapshot.
+
+Historical checks of the repaired pipeline used temporary copies of the
+physical files, the local manufacturer decoder, and cached database files
+with the online refresh deliberately disabled. The three decoded BIN outputs
+matched the independently reconstructed survey outputs byte for byte. Every
+line in these four logical LOGs was assigned to exactly one normalized record.
+
+| Terminal | Lines after assembly and decoding (if applicable) | Normalized rows |
+| --- | ---: | ---: |
+| `0043_5EAF9182.LOG` | 4,953 | 4,932 |
+| `0058_61363CEC.BIN` | 7,784 | 7,766 |
+| `0061_67F591AF.BIN` | 145,540 | 111,282 |
+| `0101_6A7261E3.BIN` | 52,713 | 52,600 |
+
+Grouped episodes explain the difference between line and row counts. The
+4,953-line native LOG contained only 2,353 lines in its terminal file. The
+validation covered 210,990 source lines without missing or duplicate line
+assignments, and verified the original physical-part SHA-256 values in every
+normalized row. The live records archive was not regenerated.
+
 ## Snapshot Digest Algorithm
 
 An independent verifier can reproduce `snapshot_id` exactly:
