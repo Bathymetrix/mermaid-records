@@ -168,7 +168,8 @@ The normalization flow is explicit and shared by both execution modes.
 - [docs/normalization-manifest.md](docs/normalization-manifest.md) — content-addressed corpus manifest schema and digest recipe
 - [docs/limitations.md](docs/limitations.md) — preservation limits, mode-dependent artifacts, and allowed transformations
 - [docs/ethos.md](docs/ethos.md) — scope discipline and design philosophy
-- [docs/notes/normalization-release-contract.md](docs/notes/normalization-release-contract.md) — detailed behavioral reference
+- [docs/preservation-examples.md](docs/preservation-examples.md) — concrete source preservation and quarantine examples
+- [docs/notes/log-record-family-triage.md](docs/notes/log-record-family-triage.md) — reviewed LOG routing backlog
 
 Developed and maintained by [Bathymetrix®](https://bathymetrix.com).
 
