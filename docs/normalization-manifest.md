@@ -45,7 +45,7 @@ provenance but do not participate in `snapshot_id`.
 Instrument-level `manifests/runs/<run_id>/source_state.json` retains one
 `raw_sources` row per authoritative physical file, including numbered
 fragments with `source_kind: "fragment"`. Each row has the original path,
-physical byte size and physical SHA-256 (`content_hash`). The new
+physical byte size and physical SHA-256 (`content_hash`). The
 `logical_log_sources` array records each fragmented source's `source_file`
 (terminal path, or null for an orphan) and `parts` (ordered original paths,
 terminal last when present). Together these fields associate each constituent
@@ -57,7 +57,7 @@ Adding a fragment to a previously known terminal, modifying or removing one,
 or repairing an incomplete source requires a LOG-family rewrite. A wholly new
 complete group may be appended. The state-level package version invalidates
 pre-fix snapshots so an ordinary stateful rerun rebuilds affected outputs.
-The existing BIN decoder environment fingerprint requirement still applies.
+A BIN decoder environment fingerprint is required for a conservative no-op decision.
 
 Numbered fragments must start at `.000`, be contiguous, and have a terminal
 in the same directory. If a previously observed part disappears while its
@@ -123,11 +123,128 @@ including 104 decoded BINs. The normalized JSONL content and reported run
 metrics matched after accounting for the package version field. A repeat
 stateful dry run selected noop for both record families of every instrument.
 
+## Per-instrument state and run manifests
+
+`run_id` values use UTC ISO8601-style timestamps with separators plus a short random suffix, for example `2026-04-21T22:17:31.000000Z-11a3ef`.
+
+`manifests/latest.json`
+
+- `run_id`
+- `instrument_serial`
+- `status`
+- `started_at`
+- `completed_at`
+- `run_manifest`
+- `outputs_manifest`
+- `source_state_manifest`
+- `preflight_status` when the current run produced `preflight_status.json`
+
+`manifests/runs/<run_id>/run.json`
+
+- `run_id`
+- `instrument_serial`
+- `started_at`
+- `completed_at`
+- `input_root`
+- `output_root`
+- `normalization_version`
+- `preflight_mode`
+- `status`
+
+`manifests/runs/<run_id>/outputs.json`
+
+- `instrument_serial`
+- `jsonl_outputs`
+  - each row contains `path` and `size_bytes`
+- `counts`
+  - object keyed by JSONL basename without `.jsonl`
+
+`manifests/runs/<run_id>/source_state.json`
+
+- `input_root`
+- `instrument_serial`
+- `normalization_version`
+- `raw_sources`
+  - each row contains `source_file`, `source_kind`, `size_bytes`, and `content_hash`
+  - numbered physical LOG/BIN fragments have `source_kind` equal to `fragment`
+- `logical_log_sources`
+  - fragmented logical sources with their terminal `source_file` and ordered physical `parts`; orphan groups have a null terminal
+- `run_failed` (present when execution raised an error)
+- `incomplete_log_sources` (present when applicable)
+  - unresolved LOG/BIN completeness issues, including missing parts or decoder omissions, requiring a LOG-family retry
+- `decoder_state`
+  - `null` when no BIN-dependent decoder state applies
+  - otherwise contains `decoder_python`, `decoder_python_version`, `decoder_script`, `decoder_script_hash`, `preflight_mode`, `database_bundle_hash`, `database_files`, `decoder_git_commit`, and `decoder_environment_fingerprint`
+  - supply that fingerprint with `--decoder-environment-fingerprint` (or
+    `MERMAID_RECORDS_DECODER_FINGERPRINT`) to permit incremental BIN no-op
+    decisions; without it, BIN-dependent stateful runs conservatively rewrite
+
+`manifests/runs/<run_id>/input_file_diffs.jsonl`
+
+- one row per raw source file
+- fields:
+  - `source_file`
+  - `source_kind`
+  - `instrument_id`
+  - `instrument_serial`
+  - `previous_exists`
+  - `current_exists`
+  - `previous_size_bytes`
+  - `current_size_bytes`
+  - `previous_hash`
+  - `current_hash`
+  - `change_kind`
+  - `decoder_state_changed`
+  - `run_id`
+
+This file is strictly file-level. It does not store append/rewrite/noop decisions and does not contain standalone non-file invalidation rows.
+
+`manifests/runs/<run_id>/malformed_log_lines.jsonl`
+
+- one row per recoverably malformed LOG line recorded during a stateful run, including `instrument_id` and `instrument_serial`
+
+`manifests/runs/<run_id>/skipped_log_files.jsonl`
+
+- one row per skipped LOG file recorded during a stateful run, including `instrument_id` and `instrument_serial`
+- incomplete LOG/BIN logical sources also record ordered physical `parts` and previously observed `missing_parts` when applicable, and mark the instrument run `partial`
+
+`manifests/runs/<run_id>/malformed_mer_blocks.jsonl`
+
+- one row per recoverably malformed MER block or metadata line recorded during a stateful run, including `instrument_id` and `instrument_serial`
+
+`manifests/runs/<run_id>/skipped_mer_files.jsonl`
+
+- one row per skipped MER file recorded during a stateful run, including `instrument_id` and `instrument_serial`
+
+`preflight_status.json`
+
+- `requested_mode`
+- `effective_mode`
+- `database_update_attempted`
+- `database_update_succeeded`
+- `continued_after_failure`
+- `failure_detail`
+- `decoder_python`
+- `decoder_script`
+- `written_at`
+
+`preflight_status.json` remains decoder-run status, not a normalized record stream; instrument identity for that artifact is provided by its containing instrument directory and the run/latest manifests.
+
+`state/pruned_records.jsonl`
+
+- `source_file`
+- `source_kind`
+- `instrument_id`
+- `instrument_serial`
+- `removed_at`
+
+`removed_at` is the UTC timestamp when the pipeline detected and recorded the removal, not the underlying filesystem deletion time.
+
 ## Snapshot Digest Algorithm
 
 An independent verifier can reproduce `snapshot_id` exactly:
 
-1. Recursively inventory normalized `*.jsonl` files, excluding files below
+1. Recursively inventory canonical record-family `*.jsonl` files, excluding files below
    directories named `manifests` or `state`.
 2. For every file, compute its relative POSIX path, raw byte size, and SHA-256
    of its raw bytes.

@@ -200,6 +200,12 @@ Field table: shared MER fields plus:
 | `raw_format_line` | string | yes | Raw FORMAT tag line. | n/a | Source EVENT block; may be `null`. |
 | `stanford_psd_processing` | object | yes, omitted when unavailable | Sole unambiguous file-level Stanford processing parameter set. | mixed | Added only for Stanford software with exactly one `STANFORD_PROCESS` line. |
 
+The literal `TRIG` value, including `0` when present, is preserved without
+classifying events as DET or REQ. Ordinary acoustic events preserve their own
+INFO and FORMAT headers. When Stanford software declares exactly one file-level
+`STANFORD_PROCESS` line, its values are attached to the PSD events; missing or
+repeated parameter sections leave the optional field absent.
+
 `stanford_psd_processing`, when present, contains `duration_h`,
 `process_period_h`, `window_len`, `window_type`, `overlap_percent`,
 `db_offset`, and `raw_parameter_line`.

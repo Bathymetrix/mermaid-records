@@ -1,9 +1,8 @@
-# P1 Preservation Hardening Examples
+# Preservation Examples
 
 These are small, synthetic examples based on the raw MER and LOG syntax used
-by the normalizer. They document the three P1 issues identified in the
-2026-08-18 adversarial audit and the resulting behavior. The fixture-backed
-tests are the executable specification; the examples here are for inspection.
+by the normalizer. They illustrate current preservation and quarantine behavior. The fixture-backed
+tests are the executable specification.
 
 ## 1. DATA delimiters inside a length-framed MER payload
 

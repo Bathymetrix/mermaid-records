@@ -1,12 +1,11 @@
-# LOG Record Family Triage (refreshed 2026-06-29)
+# LOG Record Family Triage (historical development note, 2026-06-29)
 
 This note is now a backlog for LOG message shapes that still need a
 normalization/no-normalization decision. Counts are from the original
 2026-06-16 unclassified-output review and should be treated as approximate
 historical scale indicators, not current post-routing counts.
 
-The current LOG family source of truth is `docs/log-record-family-schemas.md`
-and `src/mermaid_records/normalize_log.py`.
+See [current LOG family schemas](../log-record-family-schemas.md) for implemented routing. Candidate classifications require review against the current corpus.
 
 ## Recently Resolved
 

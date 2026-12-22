@@ -1,7 +1,7 @@
 # Limitations
 
 For concrete raw-source edge cases and their normalization or quarantine
-results, see [P1 preservation hardening examples](p1-hardening-examples.md).
+results, see [preservation examples](preservation-examples.md).
 
 ## Manifest and state artifacts depend on mode
 
@@ -46,6 +46,8 @@ Important consequences:
 - payload byte counts measure only the bytes inside `<DATA>...</DATA>` and exclude surrounding framing whitespace
 - a valid length-framed payload is bounded by its declared byte count and preserves literal EVENT and DATA delimiters in both execution modes. Without valid length framing, the next EVENT opening bounds recovery and ambiguous DATA boundaries are quarantined.
 - repeated complete `ENVIRONMENT` or `PARAMETERS` sections are preserved as ordinary metadata records and are also reported in the stateful run's malformed-MER quarantine log
+
+MER headers use the manufacturer's unquoted, whitespace-delimited attribute syntax. Duplicate attribute keys collapse to the last parsed value. Non-ASCII bytes in successful MER metadata and INFO/FORMAT text are discarded by ASCII decoding. Binary DATA payloads are preserved independently of text decoding.
 
 ## Allowed transformations
 

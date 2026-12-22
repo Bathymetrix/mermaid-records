@@ -77,6 +77,8 @@ without creating the output directory.
 
 `--decoder-python` and `--decoder-script` must be provided together, either directly or through `MERMAID_RECORDS_DECODER_PYTHON` and `MERMAID_RECORDS_DECODER_SCRIPT`.
 
+- `--decoder-environment-fingerprint <VALUE>` (or `MERMAID_RECORDS_DECODER_FINGERPRINT`) identifies the external decoder environment for incremental invalidation. BIN-dependent LOG families are conservatively rewritten when no fingerprint is available.
+
 ## Planning and reporting flags
 
 - `--dry-run`
@@ -107,7 +109,7 @@ Behavior:
 - records removed-source observations in `state/pruned_records.jsonl`
 - creates a fresh manifest `run_id` for every executed run, even on immediate reruns
 
-Stateful mode is the only mode that uses persisted manifests to decide later append, rewrite, noop, and pruning behavior.
+Stateful mode is the only mode that uses persisted manifests to decide later append, rewrite, noop, and pruning behavior. New complete sources may be appended. Changes or removals of existing sources require a rewrite of the affected family. Package-version changes invalidate prior normalization state, and decoder-state changes invalidate BIN-dependent LOG outputs. A missing source is recorded in `state/pruned_records.jsonl`, and its records disappear during the family rewrite. Outputs are ordered by source.
 
 ### Stateless mode
 
@@ -169,4 +171,5 @@ For stateless `--input-file` runs, serial resolution uses nearby full serial pat
 
 - [README.md](../README.md) — release overview and canonical stateful example
 - [docs/limitations.md](limitations.md) — preservation limits and allowed transformations
-- [docs/notes/normalization-release-contract.md](notes/normalization-release-contract.md) — detailed behavioral contract
+- [Normalization manifest](normalization-manifest.md) — run bookkeeping and persisted schemas
+- [LOG record schemas](log-record-family-schemas.md) and [MER record schemas](mer-record-family-schemas.md) — normalized file contracts
